@@ -1105,6 +1105,37 @@ textarea:focus-visible {
   flex-shrink: 0;
 }
 
+.method-badge-soap11 {
+  background-color: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.32);
+}
+
+.method-badge-soap12 {
+  background-color: rgba(168, 85, 247, 0.14);
+  color: #c084fc;
+  border-color: rgba(168, 85, 247, 0.34);
+}
+
+.soap-action-input {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: 5px;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  padding: 3px 8px;
+  height: 26px;
+  min-width: 150px;
+  max-width: 240px;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.soap-action-input:focus {
+  border-color: var(--bg-accent);
+}
+
 .workspace-actions {
   display: flex;
   align-items: center;

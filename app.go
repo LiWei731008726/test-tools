@@ -23,6 +23,7 @@ import (
 	"grpc-workbench/internal/grpc"
 	"grpc-workbench/internal/proto"
 	"grpc-workbench/internal/restful"
+	"grpc-workbench/internal/soap"
 
 	"github.com/google/uuid"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -273,6 +274,129 @@ func saveNewRestfulVersionTx(
 	return versionID, versionStr, nil
 }
 
+// convertSOAPOpsToRPCMethods 将解析出的 SOAP 操作列表转换为统一的 RPCMethod 结构，并保证主键三元组唯一
+func convertSOAPOpsToRPCMethods(ops []soap.ParsedOperation) []db.RPCMethod {
+	methods := make([]db.RPCMethod, 0, len(ops))
+	seen := make(map[string]bool, len(ops))
+	for _, op := range ops {
+		svcGroup := strings.TrimSpace(op.ServiceName)
+		if svcGroup == "" {
+			svcGroup = "SOAPService"
+		}
+		epPath := strings.TrimSpace(op.EndpointPath)
+		if epPath == "" {
+			epPath = "/"
+		}
+		opName := strings.TrimSpace(op.OperationName)
+		if opName == "" {
+			opName = "SOAPOperation"
+		}
+		ver := soap.NormalizeSOAPVersion(op.SOAPVersion)
+
+		// 若同一组与路径下存在同名操作但协议版本不同（如 1.1 与 1.2 共存同一 path），通过后缀区分避免方法覆盖
+		uniqueMethodName := opName
+		key := svcGroup + "|" + epPath + "|" + uniqueMethodName
+		if seen[key] {
+			suffix := "1.1"
+			if ver == soap.VersionSOAP12 {
+				suffix = "1.2"
+			}
+			uniqueMethodName = fmt.Sprintf("%s (%s)", opName, suffix)
+			key = svcGroup + "|" + epPath + "|" + uniqueMethodName
+			if seen[key] {
+				continue
+			}
+		}
+		seen[key] = true
+
+		metaJSON := soap.MarshalMethodMeta(soap.MethodMeta{
+			SOAPAction:      op.SOAPAction,
+			Namespace:       op.Namespace,
+			EndpointURL:     op.EndpointURL,
+			RequestTemplate: op.RequestTemplate,
+			ContentType:     op.ContentType,
+		})
+
+		methods = append(methods, db.RPCMethod{
+			PackageName:  svcGroup,
+			ServiceName:  epPath,
+			MethodName:   uniqueMethodName,
+			RequestType:  ver,
+			ResponseType: metaJSON,
+		})
+	}
+	return methods
+}
+
+// saveNewSOAPVersionTx 在事务中保存新的 SOAP 版本快照、多文件源码（如有）并同步方法列表
+func saveNewSOAPVersionTx(
+	tx *sql.Tx,
+	projectID int64,
+	requestedVersion string,
+	sourceType string,
+	sourceName string,
+	rawData []byte,
+	files []soap.SOAPSourceFile,
+	methods []db.RPCMethod,
+) (int64, string, error) {
+	versionStr, err := db.ResolveVersionNameTx(tx, projectID, requestedVersion)
+	if err != nil {
+		return 0, "", err
+	}
+
+	snapshotBytes, err := json.Marshal(methods)
+	if err != nil {
+		return 0, "", fmt.Errorf("failed to marshal soap methods snapshot: %w", err)
+	}
+
+	fileCount := len(files)
+	if fileCount == 0 {
+		fileCount = 1
+	}
+
+	versionID, err := db.InsertProjectVersionTx(tx, &db.ProjectVersion{
+		ProjectID:           projectID,
+		Version:             versionStr,
+		SourceType:          sourceType,
+		SourceName:          sourceName,
+		RawContent:          rawData,
+		MethodsSnapshotJSON: string(snapshotBytes),
+		FileCount:           fileCount,
+		MethodCount:         len(methods),
+	})
+	if err != nil {
+		return 0, "", fmt.Errorf("failed to insert soap project version: %w", err)
+	}
+
+	if len(files) > 0 {
+		dbFiles := make([]db.ProjectVersionFile, 0, len(files))
+		for _, f := range files {
+			dbFiles = append(dbFiles, db.ProjectVersionFile{
+				ProjectID:    projectID,
+				VersionID:    versionID,
+				RelativePath: f.RelativePath,
+				Content:      f.Content,
+				ContentHash:  f.ContentHash,
+				HasService:   strings.HasSuffix(strings.ToLower(f.RelativePath), ".wsdl"),
+			})
+		}
+		if err := db.InsertVersionFilesTx(tx, dbFiles); err != nil {
+			return 0, "", fmt.Errorf("failed to insert soap version files: %w", err)
+		}
+	}
+
+	if err := db.SyncProjectMethodsTx(tx, projectID, methods); err != nil {
+		return 0, "", fmt.Errorf("failed to sync soap methods: %w", err)
+	}
+
+	if _, err := tx.Exec("UPDATE proto_projects SET source_type = ?, root_path = '', current_version_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+		sourceType, versionID, projectID); err != nil {
+		return 0, "", fmt.Errorf("failed to update soap project current version: %w", err)
+	}
+
+	return versionID, versionStr, nil
+}
+
 // ImportProtoProject handles decoding, saving to DB, and parsing a proto project in memory
 func (a *App) ImportProtoProject(projectName string, fileName string, fileDataB64 string, version string) (*db.ProtoProject, error) {
 	if a.sqlDB == nil {
@@ -427,6 +551,13 @@ func (a *App) GenerateRequestTemplate(methodID int64) (string, error) {
   
 }`, nil
 		}
+	}
+	if proj.ProjectType == "soap" {
+		meta := soap.UnmarshalMethodMeta(m.ResponseType)
+		if strings.TrimSpace(meta.RequestTemplate) != "" {
+			return meta.RequestTemplate, nil
+		}
+		return soap.BuildDefaultEnvelope(m.RequestType, m.MethodName, meta.Namespace), nil
 	}
 	versionID, files, err := a.loadProjectVersionProtoFiles(proj)
 	if err != nil {
@@ -900,6 +1031,48 @@ func (a *App) ExportProjectVersionZip(projectID int64, versionID int64) (string,
 		if _, err := zf.Write(payload); err != nil {
 			return "", fmt.Errorf("failed to write restful entry to zip: %w", err)
 		}
+	} else if proj.ProjectType == "soap" {
+		files, err := db.GetVersionFiles(a.sqlDB, versionID)
+		if err == nil && len(files) > 0 {
+			for _, f := range files {
+				if strings.EqualFold(filepath.Base(f.RelativePath), "_request_examples.json") {
+					continue
+				}
+				zf, err := zipWriter.Create(filepath.ToSlash(f.RelativePath))
+				if err != nil {
+					return "", fmt.Errorf("failed to create soap zip entry %s: %w", f.RelativePath, err)
+				}
+				if _, err := io.WriteString(zf, f.Content); err != nil {
+					return "", fmt.Errorf("failed to write soap zip entry %s: %w", f.RelativePath, err)
+				}
+			}
+		} else {
+			entryName := strings.TrimSpace(ver.SourceName)
+			if entryName == "" {
+				switch ver.SourceType {
+				case "apifox_soap_json":
+					entryName = "soap_apifox.json"
+				case "soapui_soap_xml":
+					entryName = "soapui_project.xml"
+				case "wsdl_zip":
+					entryName = "service.zip"
+				default:
+					entryName = "service.wsdl"
+				}
+			}
+			payload := ver.RawContent
+			if len(payload) == 0 {
+				entryName = "methods_snapshot.json"
+				payload = []byte(ver.MethodsSnapshotJSON)
+			}
+			zf, err := zipWriter.Create(filepath.ToSlash(entryName))
+			if err != nil {
+				return "", fmt.Errorf("failed to create soap entry in zip: %w", err)
+			}
+			if _, err := zf.Write(payload); err != nil {
+				return "", fmt.Errorf("failed to write soap entry to zip: %w", err)
+			}
+		}
 	} else {
 		files, err := db.GetVersionFiles(a.sqlDB, versionID)
 		if err != nil {
@@ -1311,6 +1484,221 @@ func (a *App) InvokeRESTful(methodID int64, envID int64, requestJSON string, met
 	return history, nil
 }
 
+// ImportSOAPProject 解析并导入 SOAP 项目（支持 WSDL、含外部 XSD 的 ZIP、Apifox JSON、SoapUI XML）
+func (a *App) ImportSOAPProject(projectName string, fileName string, fileDataB64 string, version string) (*db.ProtoProject, error) {
+	if a.sqlDB == nil {
+		return nil, fmt.Errorf("database not initialized")
+	}
+
+	data, err := base64.StdEncoding.DecodeString(fileDataB64)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode base64: %w", err)
+	}
+
+	ops, sourceType, files, err := soap.ParseSOAPExport(data, fileName)
+	if err != nil {
+		return nil, err
+	}
+	methods := convertSOAPOpsToRPCMethods(ops)
+
+	tx, err := a.sqlDB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.Exec("INSERT INTO proto_projects (name, source_type, root_path, project_type, created_at, updated_at) VALUES (?, ?, '', 'soap', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+		projectName, sourceType)
+	if err != nil {
+		return nil, err
+	}
+	projectID, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+
+	versionID, verStr, err := saveNewSOAPVersionTx(tx, projectID, version, sourceType, filepath.Base(fileName), data, files, methods)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	fmt.Printf("[INFO] Imported soap project id=%d name=%q source=%s version=%q (id=%d) methods=%d\n",
+		projectID, projectName, sourceType, verStr, versionID, len(methods))
+
+	return db.GetProject(a.sqlDB, projectID)
+}
+
+// ImportSOAPProjectFromFilePath 从本地文件路径读取并导入 SOAP 项目
+func (a *App) ImportSOAPProjectFromFilePath(projectName string, filePath string, version string) (*db.ProtoProject, error) {
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, err
+	}
+	b64 := base64.StdEncoding.EncodeToString(data)
+	return a.ImportSOAPProject(projectName, filepath.Base(filePath), b64, version)
+}
+
+// UpdateSOAPProject 更新已有 SOAP 项目并保存新的历史版本快照
+func (a *App) UpdateSOAPProject(projectID int64, fileName string, fileDataB64 string, version string) (*db.ProtoProject, error) {
+	if a.sqlDB == nil {
+		return nil, fmt.Errorf("database not initialized")
+	}
+
+	proj, err := db.GetProject(a.sqlDB, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("project not found: %w", err)
+	}
+
+	data, err := base64.StdEncoding.DecodeString(fileDataB64)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode base64: %w", err)
+	}
+
+	ops, sourceType, files, err := soap.ParseSOAPExport(data, fileName)
+	if err != nil {
+		return nil, err
+	}
+	methods := convertSOAPOpsToRPCMethods(ops)
+
+	tx, err := a.sqlDB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	versionID, verStr, err := saveNewSOAPVersionTx(tx, projectID, version, sourceType, filepath.Base(fileName), data, files, methods)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	fmt.Printf("[INFO] Updated soap project id=%d name=%q source=%s new_version=%q (id=%d) methods=%d\n",
+		projectID, proj.Name, sourceType, verStr, versionID, len(methods))
+
+	return db.GetProject(a.sqlDB, projectID)
+}
+
+// UpdateSOAPProjectFromFilePath 从本地文件路径更新已有 SOAP 项目
+func (a *App) UpdateSOAPProjectFromFilePath(projectID int64, filePath string, version string) (*db.ProtoProject, error) {
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, err
+	}
+	b64 := base64.StdEncoding.EncodeToString(data)
+	return a.UpdateSOAPProject(projectID, filepath.Base(filePath), b64, version)
+}
+
+// InvokeSOAP 执行单次 SOAP HTTP 调用并写入调用历史
+func (a *App) InvokeSOAP(methodID int64, envID int64, requestXML string, metadataJSON string, soapVersionOverride string, soapActionOverride string) (*db.CallHistory, error) {
+	if a.sqlDB == nil {
+		return nil, fmt.Errorf("database not initialized")
+	}
+
+	m, err := db.GetMethod(a.sqlDB, methodID)
+	if err != nil {
+		return nil, err
+	}
+	proj, err := db.GetProject(a.sqlDB, m.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	env, err := db.GetEnvironment(a.sqlDB, envID)
+	if err != nil {
+		return nil, err
+	}
+
+	var envVars map[string]string
+	if env.MetadataJSON != "" && env.MetadataJSON != "{}" {
+		_ = json.Unmarshal([]byte(env.MetadataJSON), &envVars)
+	}
+
+	port := env.Port
+	basePath := ""
+	cfg, err := db.GetProjectEnvConfig(a.sqlDB, proj.ID, env.ID)
+	if err == nil && cfg != nil {
+		if cfg.Port > 0 {
+			port = cfg.Port
+		}
+		basePath = cfg.BasePath
+	}
+
+	renderedRequestXML := renderTemplate(requestXML, envVars)
+	renderedMetadataJSON := renderTemplate(metadataJSON, envVars)
+	effectiveMetadataJSON := mergeEnvAndRequestMetadata(envVars, metadataJSON, 0)
+	renderedPath := renderTemplate(m.ServiceName, envVars)
+
+	if basePath != "" {
+		renderedBasePath := renderTemplate(basePath, envVars)
+		renderedPath = renderedBasePath + "/" + strings.TrimPrefix(renderedPath, "/")
+		renderedPath = strings.ReplaceAll(renderedPath, "//", "/")
+		if !strings.HasPrefix(renderedPath, "/") {
+			renderedPath = "/" + renderedPath
+		}
+	}
+
+	meta := soap.UnmarshalMethodMeta(m.ResponseType)
+	effectiveVersion := m.RequestType
+	if strings.TrimSpace(soapVersionOverride) != "" {
+		effectiveVersion = soapVersionOverride
+	}
+	effectiveVersion = soap.NormalizeSOAPVersion(effectiveVersion)
+
+	effectiveAction := meta.SOAPAction
+	if strings.TrimSpace(soapActionOverride) != "" {
+		effectiveAction = soapActionOverride
+	}
+	effectiveAction = renderTemplate(effectiveAction, envVars)
+
+	fmt.Printf("[INFO] Invoking SOAP method=%s version=%s action=%q path=%s env=%q\n",
+		m.MethodName, effectiveVersion, effectiveAction, renderedPath, env.Name)
+
+	res, err := soap.InvokeSOAP(
+		renderedPath,
+		env.Host,
+		port,
+		env.TLSEnabled,
+		effectiveVersion,
+		effectiveAction,
+		effectiveMetadataJSON,
+		renderedRequestXML,
+		env.TimeoutSec,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	history := &db.CallHistory{
+		MethodID:      methodID,
+		EnvironmentID: envID,
+		RequestJSON:   renderedRequestXML,
+		MetadataJSON:  renderedMetadataJSON,
+		ResponseJSON:  res.ResponseXML,
+		GRPCStatus:    res.Status,
+		ErrorMessage:  res.ErrorMessage,
+		ElapsedMS:     res.Elapsed.Milliseconds(),
+	}
+
+	hID, err := db.InsertCallHistory(a.sqlDB, history)
+	if err != nil {
+		return nil, err
+	}
+
+	history.ID = hID
+	history.ProjectName = proj.Name
+	history.ServiceName = m.ServiceName
+	history.MethodName = m.MethodName
+	history.EnvironmentName = env.Name
+
+	return history, nil
+}
+
 // GetProjectEnvConfigs retrieves all overrides for the environment
 func (a *App) GetProjectEnvConfigs(envID int64) ([]db.ProjectEnvConfig, error) {
 	if a.sqlDB == nil {
@@ -1365,6 +1753,45 @@ func (a *App) ImportProjectFromURL(projectName string, importURL string, project
 		return nil, fmt.Errorf("database not initialized")
 	}
 
+	// SOAP 在线 URL 支持 ?wsdl 自动递归拉取外部 XSD / WSDL，也兼容 URL 指向 ZIP / Apifox / SoapUI
+	if projectType == "soap" {
+		ops, sourceType, files, rawData, inferredName, err := soap.ParseSOAPFromURL(importURL)
+		if err != nil {
+			return nil, err
+		}
+		methods := convertSOAPOpsToRPCMethods(ops)
+
+		tx, err := a.sqlDB.Begin()
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+
+		res, err := tx.Exec("INSERT INTO proto_projects (name, source_type, root_path, project_type, created_at, updated_at) VALUES (?, ?, '', 'soap', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+			projectName, sourceType)
+		if err != nil {
+			return nil, err
+		}
+		projectID, err := res.LastInsertId()
+		if err != nil {
+			return nil, err
+		}
+
+		versionID, verStr, err := saveNewSOAPVersionTx(tx, projectID, version, sourceType, inferredName, rawData, files, methods)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+
+		fmt.Printf("[INFO] Imported soap project from URL id=%d name=%q source=%s version=%q (id=%d) files=%d methods=%d\n",
+			projectID, projectName, sourceType, verStr, versionID, len(files), len(methods))
+
+		return db.GetProject(a.sqlDB, projectID)
+	}
+
 	// Fetch file from URL with a timeout
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -1416,6 +1843,38 @@ func (a *App) ImportProjectFromURL(projectName string, importURL string, project
 func (a *App) UpdateProjectFromURL(projectID int64, updateURL string, projectType string, version string) (*db.ProtoProject, error) {
 	if a.sqlDB == nil {
 		return nil, fmt.Errorf("database not initialized")
+	}
+
+	if projectType == "soap" {
+		proj, err := db.GetProject(a.sqlDB, projectID)
+		if err != nil {
+			return nil, fmt.Errorf("project not found: %w", err)
+		}
+		ops, sourceType, files, rawData, inferredName, err := soap.ParseSOAPFromURL(updateURL)
+		if err != nil {
+			return nil, err
+		}
+		methods := convertSOAPOpsToRPCMethods(ops)
+
+		tx, err := a.sqlDB.Begin()
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+
+		versionID, verStr, err := saveNewSOAPVersionTx(tx, projectID, version, sourceType, inferredName, rawData, files, methods)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+
+		fmt.Printf("[INFO] Updated soap project from URL id=%d name=%q source=%s new_version=%q (id=%d) files=%d methods=%d\n",
+			projectID, proj.Name, sourceType, verStr, versionID, len(files), len(methods))
+
+		return db.GetProject(a.sqlDB, projectID)
 	}
 
 	// Fetch file from URL with a timeout
@@ -1501,7 +1960,7 @@ func (a *App) SwitchProjectVersion(projectID int64, versionID int64) (*db.ProtoP
 		}
 	}
 	// 兜底：若 gRPC 版本快照为空，尝试从数据库源码重新解析
-	if len(methods) == 0 && proj.ProjectType != "restful" {
+	if len(methods) == 0 && (proj.ProjectType == "grpc" || proj.ProjectType == "") {
 		dbFiles, err := db.GetVersionFiles(a.sqlDB, versionID)
 		if err == nil && len(dbFiles) > 0 {
 			srcFiles := make([]proto.ProtoSourceFile, 0, len(dbFiles))
@@ -1624,7 +2083,7 @@ func (a *App) migrateLegacyProjectsToDB() {
 
 		var protoFiles []proto.ProtoSourceFile
 		var cleanedDiskPath string
-		if lp.projectType != "restful" {
+		if lp.projectType == "grpc" || lp.projectType == "" {
 			if lp.rootPath == "" {
 				fmt.Printf("[WARN] Legacy gRPC project id=%d name=%q has empty root_path, skipping migration\n", lp.id, lp.name)
 				continue

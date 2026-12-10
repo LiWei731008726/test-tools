@@ -17,6 +17,7 @@ import (
 	"grpc-workbench/internal/grpc"
 	"grpc-workbench/internal/proto"
 	"grpc-workbench/internal/restful"
+	"grpc-workbench/internal/soap"
 
 	"github.com/jhump/protoreflect/desc"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -30,6 +31,8 @@ type BatchInvokeRequest struct {
 	RequestJSON   string `json:"request_json"`
 	MetadataJSON  string `json:"metadata_json"`
 	RequestType   string `json:"request_type"` // 可选，RESTful 模式下由前端传入当前选中的 payload 类型
+	SOAPVersion   string `json:"soap_version"` // 可选，SOAP 模式下由前端传入当前选中的协议版本 (soap11 / soap12)
+	SOAPAction    string `json:"soap_action"`  // 可选，SOAP 模式下由前端传入当前覆盖的 SOAPAction
 	TotalRequests int    `json:"total_requests"`
 	Concurrency   int    `json:"concurrency"`
 	DelayMS       int    `json:"delay_ms"`
@@ -149,6 +152,7 @@ func (a *App) BatchInvoke(req BatchInvokeRequest) (*BatchCallResult, error) {
 	}
 
 	isRestful := proj.ProjectType == "restful"
+	isSOAP := proj.ProjectType == "soap"
 	fmt.Printf("[INFO] Starting batch invoke: project=%s method=%s protocol=%s total=%d concurrency=%d delay_ms=%d save_history=%v\n",
 		proj.Name, m.MethodName, proj.ProjectType, req.TotalRequests, effectiveConcurrency, req.DelayMS, req.SaveHistory)
 
@@ -159,8 +163,10 @@ func (a *App) BatchInvoke(req BatchInvokeRequest) (*BatchCallResult, error) {
 	var httpTransport *http.Transport
 	var httpMethod string
 	var effectiveReqType string
+	var effectiveSOAPVersion string
+	var defaultSOAPAction string
 
-	if !isRestful {
+	if !isRestful && !isSOAP {
 		versionID, files, loadErr := a.loadProjectVersionProtoFiles(proj)
 		if loadErr != nil {
 			fmt.Printf("[ERROR] Failed to load proto files from database for batch invoke: %v\n", loadErr)
@@ -190,6 +196,21 @@ func (a *App) BatchInvoke(req BatchInvokeRequest) (*BatchCallResult, error) {
 			return buildUnavailableBatchResult(req, envVars, err.Error()), nil
 		}
 		defer grpcConn.Close()
+	} else if isSOAP {
+		httpClient, httpTransport = soap.NewHTTPClient(effectiveConcurrency)
+		defer httpTransport.CloseIdleConnections()
+
+		effectiveSOAPVersion = m.RequestType
+		if strings.TrimSpace(req.SOAPVersion) != "" {
+			effectiveSOAPVersion = req.SOAPVersion
+		}
+		effectiveSOAPVersion = soap.NormalizeSOAPVersion(effectiveSOAPVersion)
+
+		meta := soap.UnmarshalMethodMeta(m.ResponseType)
+		defaultSOAPAction = meta.SOAPAction
+		if strings.TrimSpace(req.SOAPAction) != "" {
+			defaultSOAPAction = req.SOAPAction
+		}
 	} else {
 		httpClient, httpTransport = restful.NewHTTPClient(effectiveConcurrency)
 		defer httpTransport.CloseIdleConnections()
@@ -265,7 +286,7 @@ func (a *App) BatchInvoke(req BatchInvokeRequest) (*BatchCallResult, error) {
 				startedAt := time.Now().Format("15:04:05.000")
 
 				var item BatchCallItem
-				if !isRestful {
+				if !isRestful && !isSOAP {
 					res, callErr := grpc.InvokeGRPCWithConn(batchCtx, grpcConn, grpcMethodDesc, effectiveMeta, renderedReq, env.TimeoutSec)
 					if batchCtx.Err() != nil {
 						return
@@ -288,6 +309,57 @@ func (a *App) BatchInvoke(req BatchInvokeRequest) (*BatchCallResult, error) {
 							ResponseJSON: res.ResponseJSON,
 							Status:       res.Status,
 							Success:      res.Status == "OK",
+							ErrorMessage: res.ErrorMessage,
+							ElapsedMS:    res.Elapsed.Milliseconds(),
+							StartedAt:    startedAt,
+						}
+					}
+				} else if isSOAP {
+					renderedPath := renderTemplateWithSeq(m.ServiceName, envVars, idx)
+					if basePath != "" {
+						renderedBasePath := renderTemplateWithSeq(basePath, envVars, idx)
+						renderedPath = renderedBasePath + "/" + strings.TrimPrefix(renderedPath, "/")
+						renderedPath = strings.ReplaceAll(renderedPath, "//", "/")
+						if !strings.HasPrefix(renderedPath, "/") {
+							renderedPath = "/" + renderedPath
+						}
+					}
+					renderedAction := renderTemplateWithSeq(defaultSOAPAction, envVars, idx)
+
+					res, callErr := soap.InvokeSOAPWithClient(
+						batchCtx,
+						httpClient,
+						renderedPath,
+						env.Host,
+						port,
+						env.TLSEnabled,
+						effectiveSOAPVersion,
+						renderedAction,
+						effectiveMeta,
+						renderedReq,
+						env.TimeoutSec,
+					)
+					if batchCtx.Err() != nil {
+						return
+					}
+					if callErr != nil {
+						item = BatchCallItem{
+							Index:        idx,
+							RequestJSON:  renderedReq,
+							MetadataJSON: effectiveMeta,
+							Status:       "HTTP_ERROR",
+							Success:      false,
+							ErrorMessage: callErr.Error(),
+							StartedAt:    startedAt,
+						}
+					} else {
+						item = BatchCallItem{
+							Index:        idx,
+							RequestJSON:  renderedReq,
+							MetadataJSON: effectiveMeta,
+							ResponseJSON: res.ResponseXML,
+							Status:       res.Status,
+							Success:      strings.HasPrefix(res.Status, "2") && !res.IsFault,
 							ErrorMessage: res.ErrorMessage,
 							ElapsedMS:    res.Elapsed.Milliseconds(),
 							StartedAt:    startedAt,

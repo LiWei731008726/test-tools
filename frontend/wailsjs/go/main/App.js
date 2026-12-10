@@ -106,12 +106,24 @@ export function ImportRestfulProjectFromFilePath(arg1, arg2, arg3) {
   return window['go']['main']['App']['ImportRestfulProjectFromFilePath'](arg1, arg2, arg3);
 }
 
+export function ImportSOAPProject(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['ImportSOAPProject'](arg1, arg2, arg3, arg4);
+}
+
+export function ImportSOAPProjectFromFilePath(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ImportSOAPProjectFromFilePath'](arg1, arg2, arg3);
+}
+
 export function InvokeGRPC(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['InvokeGRPC'](arg1, arg2, arg3, arg4);
 }
 
 export function InvokeRESTful(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['InvokeRESTful'](arg1, arg2, arg3, arg4);
+}
+
+export function InvokeSOAP(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['main']['App']['InvokeSOAP'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 export function IsDirectory(arg1) {
@@ -172,4 +184,12 @@ export function UpdateRestfulProject(arg1, arg2, arg3, arg4) {
 
 export function UpdateRestfulProjectFromFilePath(arg1, arg2, arg3) {
   return window['go']['main']['App']['UpdateRestfulProjectFromFilePath'](arg1, arg2, arg3);
+}
+
+export function UpdateSOAPProject(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['UpdateSOAPProject'](arg1, arg2, arg3, arg4);
+}
+
+export function UpdateSOAPProjectFromFilePath(arg1, arg2, arg3) {
+  return window['go']['main']['App']['UpdateSOAPProjectFromFilePath'](arg1, arg2, arg3);
 }

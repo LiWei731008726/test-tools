@@ -72,15 +72,16 @@ export function formatByteSize(text: string): string {
 export function formatTargetEndpoint(
   env: db.Environment | null,
   override?: { port: number | string; basePath: string },
-  isRestful?: boolean
+  isHttpProtocol?: boolean
 ): string {
   if (!env) return '未选择环境';
   const effectivePort = override && override.port ? override.port : env.port;
   const hostPort = effectivePort ? `${env.host}:${effectivePort}` : env.host;
   const basePath = override?.basePath ? override.basePath.trim() : '';
 
-  if (isRestful) {
-    const scheme = env.tls_enabled ? 'https://' : 'http://';
+  if (isHttpProtocol) {
+    const hasScheme = env.host.startsWith('http://') || env.host.startsWith('https://');
+    const scheme = hasScheme ? '' : env.tls_enabled ? 'https://' : 'http://';
     const normalizedPath = basePath
       ? basePath.startsWith('/')
         ? basePath
@@ -116,4 +117,142 @@ export function parseEnvMetadataPairs(
   } catch {
     return [];
   }
+}
+
+export interface SOAPMethodMeta {
+  soap_action?: string;
+  namespace?: string;
+  endpoint_url?: string;
+  request_template?: string;
+  content_type?: string;
+}
+
+/**
+ * 解析存储在 rpc_methods.response_type 中的 SOAP 元数据 JSON。
+ */
+export function parseSOAPMethodMeta(raw?: string): SOAPMethodMeta {
+  if (!raw || !raw.trim().startsWith('{')) return {};
+  try {
+    return JSON.parse(raw) as SOAPMethodMeta;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * 校验 XML 语法并返回错误提示，合法时返回 null。
+ */
+export function validateXml(xmlText: string): string | null {
+  const trimmed = xmlText.trim();
+  if (!trimmed) return null;
+  if (typeof DOMParser === 'undefined') return null;
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(trimmed, 'application/xml');
+    const errNode = doc.querySelector('parsererror');
+    if (errNode) {
+      return errNode.textContent?.trim() || 'XML 语法格式错误';
+    }
+    return null;
+  } catch (e: any) {
+    return e?.message || 'XML 语法格式错误';
+  }
+}
+
+/**
+ * 对 XML 文本进行标准缩进美化，保留命名空间前缀与文本内容。
+ */
+export function formatXml(xmlText: string): string {
+  const trimmed = xmlText.trim();
+  if (!trimmed) return '';
+
+  let decl = '';
+  let body = trimmed;
+  if (body.startsWith('<?xml')) {
+    const endIdx = body.indexOf('?>');
+    if (endIdx !== -1) {
+      decl = body.slice(0, endIdx + 2);
+      body = body.slice(endIdx + 2).trim();
+    }
+  }
+
+  // 将标签间空白折叠后按标签结构重新缩进
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < body.length) {
+    if (body[i] === '<') {
+      if (body.startsWith('<!--', i)) {
+        const end = body.indexOf('-->', i + 4);
+        if (end === -1) {
+          tokens.push(body.slice(i));
+          break;
+        }
+        tokens.push(body.slice(i, end + 3));
+        i = end + 3;
+      } else if (body.startsWith('<![CDATA[', i)) {
+        const end = body.indexOf(']]>', i + 9);
+        if (end === -1) {
+          tokens.push(body.slice(i));
+          break;
+        }
+        tokens.push(body.slice(i, end + 3));
+        i = end + 3;
+      } else {
+        let j = i + 1;
+        let quote = '';
+        while (j < body.length) {
+          const ch = body[j];
+          if (quote) {
+            if (ch === quote) quote = '';
+          } else if (ch === '"' || ch === "'") {
+            quote = ch;
+          } else if (ch === '>') {
+            j++;
+            break;
+          }
+          j++;
+        }
+        tokens.push(body.slice(i, j));
+        i = j;
+      }
+    } else {
+      const next = body.indexOf('<', i);
+      if (next === -1) {
+        const txt = body.slice(i).trim();
+        if (txt) tokens.push(txt);
+        break;
+      }
+      const txt = body.slice(i, next).trim();
+      if (txt) tokens.push(txt);
+      i = next;
+    }
+  }
+
+  const lines: string[] = [];
+  if (decl) lines.push(decl);
+  let depth = 0;
+  for (let k = 0; k < tokens.length; k++) {
+    const tok = tokens[k];
+    if (tok.startsWith('<!--') || tok.startsWith('<?') || tok.startsWith('<!')) {
+      lines.push(`${'  '.repeat(depth)}${tok}`);
+    } else if (tok.startsWith('</')) {
+      depth = Math.max(0, depth - 1);
+      lines.push(`${'  '.repeat(depth)}${tok}`);
+    } else if (tok.startsWith('<')) {
+      const selfClosing = tok.endsWith('/>');
+      if (!selfClosing && k + 2 < tokens.length && !tokens[k + 1].startsWith('<') && tokens[k + 2].startsWith('</')) {
+        lines.push(`${'  '.repeat(depth)}${tok}${tokens[k + 1]}${tokens[k + 2]}`);
+        k += 2;
+      } else if (!selfClosing && k + 1 < tokens.length && tokens[k + 1].startsWith('</')) {
+        lines.push(`${'  '.repeat(depth)}${tok}${tokens[k + 1]}`);
+        k += 1;
+      } else {
+        lines.push(`${'  '.repeat(depth)}${tok}`);
+        if (!selfClosing) depth++;
+      }
+    } else {
+      lines.push(`${'  '.repeat(depth)}${tok}`);
+    }
+  }
+  return lines.join('\n');
 }

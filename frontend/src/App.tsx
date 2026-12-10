@@ -44,6 +44,7 @@ import './App.css';
 
 import CodeMirror from '@uiw/react-codemirror';
 import { json } from '@codemirror/lang-json';
+import { xml } from '@codemirror/lang-xml';
 import { EditorView, Decoration, DecorationSet } from '@codemirror/view';
 import { StateField, StateEffect } from '@codemirror/state';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
@@ -60,6 +61,9 @@ import {
   formatByteSize,
   formatTargetEndpoint,
   parseEnvMetadataPairs,
+  parseSOAPMethodMeta,
+  formatXml,
+  validateXml,
 } from './utils/formatters';
 
 interface MetadataItem {
@@ -405,7 +409,7 @@ export default function App() {
 
   // Modal Dialog states
   const [showImportModal, setShowImportModal] = useState(false);
-  const [importProjectType, setImportProjectType] = useState<'grpc' | 'restful'>('grpc');
+  const [importProjectType, setImportProjectType] = useState<'grpc' | 'restful' | 'soap'>('grpc');
   const [importSourceType, setImportSourceType] = useState<'file' | 'url'>('file');
   const [importProjName, setImportProjName] = useState('');
   const [importFile, setImportFile] = useState<File | null>(null);
@@ -414,6 +418,8 @@ export default function App() {
   const [importLoading, setImportLoading] = useState(false);
   const [importError, setImportError] = useState('');
   const [restPayloadType, setRestPayloadType] = useState<'json' | 'form-data' | 'file'>('json');
+  const [soapVersion, setSoapVersion] = useState<'soap11' | 'soap12'>('soap11');
+  const [soapAction, setSoapAction] = useState<string>('');
   const [formItems, setFormItems] = useState<Array<{ key: string, value: string, type: 'text' | 'file' }>>([{ key: '', value: '', type: 'text' }]);
 
   const syncRequestJSONToFormItems = (jsonStr: string) => {
@@ -972,6 +978,9 @@ export default function App() {
         if (importProjectType === 'restful') {
           throw new Error('RESTful 项目不支持从本地文件夹导入，请选择 Apifox JSON, OpenAPI JSON 或 SoapUI XML 文件。');
         }
+        if (importProjectType === 'soap') {
+          throw new Error('SOAP 项目不支持从本地文件夹导入，请选择 WSDL/XML、含外部 XSD 的 ZIP 压缩包、Apifox JSON 或 SoapUI XML。');
+        }
         // Import from local directory
         const newProj = await AppGo.ImportProtoProjectFromDirectory(
           importProjName,
@@ -991,6 +1000,8 @@ export default function App() {
         // Import from local file path (dropped)
         const newProj = importProjectType === 'restful'
           ? await AppGo.ImportRestfulProjectFromFilePath(importProjName, importFilePath, importVersion.trim())
+          : importProjectType === 'soap'
+          ? await AppGo.ImportSOAPProjectFromFilePath(importProjName, importFilePath, importVersion.trim())
           : await AppGo.ImportProtoProjectFromFilePath(importProjName, importFilePath, importVersion.trim());
         setImportLoading(false);
         setShowImportModal(false);
@@ -1017,6 +1028,8 @@ export default function App() {
 
             const newProj = importProjectType === 'restful'
               ? await AppGo.ImportRestfulProject(importProjName, importFile.name, base64Data, importVersion.trim())
+              : importProjectType === 'soap'
+              ? await AppGo.ImportSOAPProject(importProjName, importFile.name, base64Data, importVersion.trim())
               : await AppGo.ImportProtoProject(importProjName, importFile.name, base64Data, importVersion.trim());
 
             setImportLoading(false);
@@ -1066,6 +1079,7 @@ export default function App() {
     setUpdateError('');
 
     const isRestful = selectedProject.project_type === 'restful';
+    const isSOAP = selectedProject.project_type === 'soap';
 
     try {
       if (updateSourceType === 'url') {
@@ -1087,8 +1101,8 @@ export default function App() {
           setSelectedProject(updatedProj);
         }, 50);
       } else if (updateFolderLocalPath) {
-        if (isRestful) {
-          throw new Error('RESTful 项目不支持从本地文件夹更新。');
+        if (isRestful || isSOAP) {
+          throw new Error(`${isSOAP ? 'SOAP' : 'RESTful'} 项目不支持从本地文件夹更新。`);
         }
         const updatedProj = await AppGo.UpdateProtoProjectFromDirectory(
           selectedProject.id,
@@ -1111,6 +1125,8 @@ export default function App() {
       } else if (updateFilePath) {
         const updatedProj = isRestful
           ? await AppGo.UpdateRestfulProjectFromFilePath(selectedProject.id, updateFilePath, updateVersion.trim())
+          : isSOAP
+          ? await AppGo.UpdateSOAPProjectFromFilePath(selectedProject.id, updateFilePath, updateVersion.trim())
           : await AppGo.UpdateProtoProjectFromFilePath(selectedProject.id, updateFilePath, updateVersion.trim());
 
         setUpdateLoading(false);
@@ -1140,6 +1156,8 @@ export default function App() {
 
             const updatedProj = isRestful
               ? await AppGo.UpdateRestfulProject(selectedProject.id, updateFile.name, base64Data, updateVersion.trim())
+              : isSOAP
+              ? await AppGo.UpdateSOAPProject(selectedProject.id, updateFile.name, base64Data, updateVersion.trim())
               : await AppGo.UpdateProtoProject(selectedProject.id, updateFile.name, base64Data, updateVersion.trim());
 
             setUpdateLoading(false);
@@ -1276,6 +1294,10 @@ export default function App() {
         if (payloadType !== 'json') {
           syncRequestJSONToFormItems(template);
         }
+      } else if (selectedProject?.project_type === 'soap') {
+        setSoapVersion(method.request_type === 'soap12' ? 'soap12' : 'soap11');
+        const meta = parseSOAPMethodMeta(method.response_type);
+        setSoapAction(meta.soap_action || '');
       }
     } catch (err: any) {
       setRequestJSON('{\n  \n}');
@@ -1388,9 +1410,16 @@ export default function App() {
     }
   };
 
-  // Format Request JSON
+  // Format Request JSON or XML
   const handleFormatJSON = () => {
     if (!requestJSON || requestJSON.trim() === '') return;
+    if (selectedProject?.project_type === 'soap') {
+      const formatted = formatXml(requestJSON);
+      setRequestJSON(formatted);
+      setResponseError('');
+      setHasErrorUnderline(false);
+      return;
+    }
     try {
       const parsed = JSON.parse(requestJSON);
       const formatted = JSON.stringify(parsed, null, 2);
@@ -1449,6 +1478,18 @@ export default function App() {
         return match;
       });
 
+      if (selectedProject?.project_type === 'soap') {
+        const xmlErr = validateXml(renderedJSON);
+        if (xmlErr) {
+          setResponseTab('single');
+          setResponseStatus('CLIENT_ERROR');
+          setResponseError('XML 语法错误: ' + xmlErr);
+          setResponseJSON('');
+          return false;
+        }
+        return true;
+      }
+
       if (selectedProject?.project_type !== 'restful' || restPayloadType === 'json') {
         JSON.parse(renderedJSON);
       }
@@ -1504,6 +1545,15 @@ export default function App() {
             requestJSON,
             metaJSON
           )
+        : selectedProject?.project_type === 'soap'
+        ? await AppGo.InvokeSOAP(
+            selectedMethod.id,
+            selectedEnv.id,
+            requestJSON,
+            metaJSON,
+            soapVersion,
+            soapAction
+          )
         : await AppGo.InvokeGRPC(
             selectedMethod.id,
             selectedEnv.id,
@@ -1547,7 +1597,7 @@ export default function App() {
       return;
     }
     if (!validateRequestJSONTemplate()) {
-      showToast('error', '请先修正请求 JSON 语法错误');
+      showToast('error', selectedProject?.project_type === 'soap' ? '请先修正请求 XML 语法错误' : '请先修正请求 JSON 语法错误');
       return;
     }
     setShowBatchModal(true);
@@ -1584,6 +1634,8 @@ export default function App() {
       request_json: requestJSON,
       metadata_json: metaJSON,
       request_type: selectedProject?.project_type === 'restful' ? restPayloadType : '',
+      soap_version: selectedProject?.project_type === 'soap' ? soapVersion : '',
+      soap_action: selectedProject?.project_type === 'soap' ? soapAction : '',
       total_requests: config.totalRequests,
       concurrency: config.concurrency,
       delay_ms: config.delayMs,
@@ -1842,6 +1894,10 @@ export default function App() {
       if (payloadType !== 'json') {
         syncRequestJSONToFormItems(ex.request_json);
       }
+    } else if (selectedProject?.project_type === 'soap') {
+      setSoapVersion(method.request_type === 'soap12' ? 'soap12' : 'soap11');
+      const meta = parseSOAPMethodMeta(method.response_type);
+      setSoapAction(meta.soap_action || '');
     }
     if (ex.response_example_json) {
       setResponseJSON(ex.response_example_json);
@@ -2397,7 +2453,7 @@ export default function App() {
   const selectedEnvTargetUrl = formatTargetEndpoint(
     selectedEnv,
     selectedEnvOverride,
-    selectedProject?.project_type === 'restful'
+    selectedProject?.project_type === 'restful' || selectedProject?.project_type === 'soap'
   );
   const inheritedEnvMetadata = parseEnvMetadataPairs(selectedEnv?.metadata_json);
   // 统计当前实际生效的请求头数量（环境继承项与单次启用项按小写 key 去重合并）
@@ -2416,6 +2472,8 @@ export default function App() {
   const activeMethodFullPath = selectedMethod
     ? selectedProject?.project_type === 'restful'
       ? `${selectedMethod.service_name} ${selectedMethod.method_name}`
+      : selectedProject?.project_type === 'soap'
+      ? `${selectedMethod.service_name}#${selectedMethod.method_name}`
       : `${selectedMethod.package_name}.${selectedMethod.service_name}/${selectedMethod.method_name}`
     : '';
 
@@ -2529,7 +2587,7 @@ export default function App() {
                 <option value="" disabled>-- 选择项目 --</option>
                 {projects.map(p => (
                   <option key={p.id} value={p.id}>
-                    [{p.project_type === 'restful' ? 'REST' : 'gRPC'}] {p.name}
+                    [{p.project_type === 'restful' ? 'REST' : p.project_type === 'soap' ? 'SOAP' : 'gRPC'}] {p.name}
                   </option>
                 ))}
               </select>
@@ -2745,6 +2803,8 @@ export default function App() {
                                       displayName = parts.slice(1).join(' - ');
                                     }
                                   }
+                                  const isSOAPMethod = selectedProject?.project_type === 'soap';
+                                  const soapVerLabel = m.request_type === 'soap12' ? '1.2' : '1.1';
                                   return (
                                     <React.Fragment key={m.id}>
                                       <div
@@ -2754,6 +2814,10 @@ export default function App() {
                                       >
                                         {httpMethod ? (
                                           <span className={getMethodBadgeClass(httpMethod)}>{httpMethod}</span>
+                                        ) : isSOAPMethod ? (
+                                          <span className={`method-badge ${soapVerLabel === '1.2' ? 'method-badge-soap12' : 'method-badge-soap11'}`}>
+                                            {soapVerLabel}
+                                          </span>
                                         ) : (
                                           <Icon name={FaFileAlt} style={{ color: isActive ? 'var(--bg-accent-hover)' : 'var(--text-muted)', flexShrink: 0 }} />
                                         )}
@@ -2863,7 +2927,7 @@ export default function App() {
                       title={`点击复制: ${activeMethodFullPath}`}
                     >
                       <span className="method-path-text">
-                        {selectedProject?.project_type === 'restful'
+                        {selectedProject?.project_type === 'restful' || selectedProject?.project_type === 'soap'
                           ? selectedMethod.service_name
                           : `${selectedMethod.package_name}.${selectedMethod.service_name}`}
                       </span>
@@ -2915,6 +2979,13 @@ export default function App() {
                             </>
                           );
                         })()}
+                      </>
+                    ) : selectedProject?.project_type === 'soap' ? (
+                      <>
+                        <span className={`method-badge ${soapVersion === 'soap12' ? 'method-badge-soap12' : 'method-badge-soap11'}`}>
+                          {soapVersion === 'soap12' ? 'SOAP 1.2' : 'SOAP 1.1'}
+                        </span>
+                        <span className="method-name-text" title={selectedMethod.method_name}>{selectedMethod.method_name}</span>
                       </>
                     ) : (
                       <>
@@ -2994,7 +3065,7 @@ export default function App() {
                         className={`panel-tab ${activeTab === 'metadata' ? 'active' : ''}`}
                         onClick={() => setActiveTab('metadata')}
                       >
-                        <span>{selectedProject?.project_type === 'restful' ? 'Headers' : 'Metadata'}</span>
+                        <span>{selectedProject?.project_type === 'restful' || selectedProject?.project_type === 'soap' ? 'Headers' : 'Metadata'}</span>
                         <span className="panel-tab-count tabular-nums">
                           {effectiveHeaderCount}
                         </span>
@@ -3042,6 +3113,30 @@ export default function App() {
                           </>
                         )}
 
+                        {selectedProject?.project_type === 'soap' && (
+                          <>
+                            <span className="editor-toolbar-label">协议:</span>
+                            <select
+                              className="select-input payload-select"
+                              value={soapVersion}
+                              onChange={(e) => setSoapVersion(e.target.value as 'soap11' | 'soap12')}
+                              aria-label="SOAP 协议版本"
+                            >
+                              <option value="soap11">SOAP 1.1</option>
+                              <option value="soap12">SOAP 1.2</option>
+                            </select>
+                            <span className="editor-toolbar-label">Action:</span>
+                            <input
+                              type="text"
+                              className="soap-action-input"
+                              value={soapAction}
+                              onChange={(e) => setSoapAction(e.target.value)}
+                              placeholder="SOAPAction (可选)"
+                              title="SOAPAction 请求头（SOAP 1.2 下作为 action 参数）"
+                            />
+                          </>
+                        )}
+
                         {(selectedProject?.project_type !== 'restful' || restPayloadType === 'json') && (
                           <>
                             <span className="editor-toolbar-label">插入变量:</span>
@@ -3082,7 +3177,7 @@ export default function App() {
                             type="button"
                             className="btn btn-xs"
                             onClick={handleFormatJSON}
-                            title="格式化 JSON (Shift+Alt+F)"
+                            title={selectedProject?.project_type === 'soap' ? '格式化 XML (Shift+Alt+F)' : '格式化 JSON (Shift+Alt+F)'}
                           >
                             <Icon name={FaCode} /> 格式化
                           </button>
@@ -3153,7 +3248,7 @@ export default function App() {
                           height="100%"
                           theme="dark"
                           extensions={[
-                            json(),
+                            selectedProject?.project_type === 'soap' ? xml() : json(),
                             myTheme,
                             syntaxHighlighting(jsonHighlightStyle),
                             errorUnderlineField,
@@ -3184,7 +3279,7 @@ export default function App() {
                         <div className="metadata-section-hint">
                           <Icon name={FaInfoCircle} />
                           <span>
-                            {selectedProject?.project_type === 'restful'
+                            {selectedProject?.project_type === 'restful' || selectedProject?.project_type === 'soap'
                               ? '在此配置单次请求的 HTTP 请求头 (Headers)，可通过左侧勾选框临时禁用某一行'
                               : '在此配置单次请求的 gRPC Metadata，可通过左侧勾选框临时禁用某一行'}
                           </span>
@@ -3412,7 +3507,7 @@ export default function App() {
                       <div className="workspace-empty">
                         <div className="spinner" />
                         <p>
-                          正在发送 {selectedProject?.project_type === 'restful' ? 'RESTful HTTP' : 'gRPC Unary'} 请求，请稍候...
+                          正在发送 {selectedProject?.project_type === 'restful' ? 'RESTful HTTP' : selectedProject?.project_type === 'soap' ? 'SOAP XML' : 'gRPC Unary'} 请求，请稍候...
                         </p>
                       </div>
                     ) : responseError ? (
@@ -3484,7 +3579,7 @@ export default function App() {
                             height="100%"
                             theme="dark"
                             extensions={[
-                              json(),
+                              selectedProject?.project_type === 'soap' ? xml() : json(),
                               responseTheme,
                               syntaxHighlighting(jsonHighlightStyle),
                               ...(responseWordWrap ? [EditorView.lineWrapping] : []),
@@ -3523,7 +3618,7 @@ export default function App() {
               <Icon name={FaEnvira} style={{ color: 'var(--bg-accent)' }} />
               <h2>欢迎使用 Proto API Workbench</h2>
               <p>
-                支持 gRPC 与 RESTful (OpenAPI / Apifox / SoapUI) 的可视化调试与并发模拟工作台。请在左侧选择项目和接口即可开始。
+                支持 gRPC、RESTful (OpenAPI / Apifox / SoapUI) 与 SOAP / WSDL 的可视化调试与并发模拟工作台。请在左侧选择项目和接口即可开始。
               </p>
               <div className="shortcut-strip">
                 <span className="shortcut-strip-item">
@@ -3776,7 +3871,7 @@ export default function App() {
         onClose={() => setShowBatchModal(false)}
         onStart={executeBatchInvoke}
         initialConfig={batchConfig}
-        protocolLabel={selectedProject?.project_type === 'restful' ? 'RESTful' : 'gRPC'}
+        protocolLabel={selectedProject?.project_type === 'restful' ? 'RESTful' : selectedProject?.project_type === 'soap' ? 'SOAP' : 'gRPC'}
         methodTitle={selectedMethod ? `${selectedMethod.service_name} · ${selectedMethod.method_name}` : ''}
         targetEndpoint={selectedEnvEndpoint}
         running={batchRunning}
@@ -3866,6 +3961,18 @@ export default function App() {
                   >
                     RESTful (Apifox / OpenAPI / SoapUI)
                   </button>
+                  <button
+                    type="button"
+                    className={`segmented-btn ${importProjectType === 'soap' ? 'active' : ''}`}
+                    onClick={() => {
+                      setImportProjectType('soap');
+                      setImportFile(null);
+                      setImportFolderLocalPath('');
+                      setImportFilePath('');
+                    }}
+                  >
+                    SOAP / WSDL
+                  </button>
                 </div>
               </div>
 
@@ -3899,7 +4006,13 @@ export default function App() {
 
               {importSourceType === 'file' ? (
                 <div className="form-group">
-                  <label>{importProjectType === 'grpc' ? 'Proto 文件、压缩包或本地文件夹' : 'API 导出配置文件'}</label>
+                  <label>
+                    {importProjectType === 'grpc'
+                      ? 'Proto 文件、压缩包或本地文件夹'
+                      : importProjectType === 'soap'
+                      ? 'WSDL / XSD 压缩包或 Apifox / SoapUI 导出文件'
+                      : 'API 导出配置文件'}
+                  </label>
                   <div
                     id="import-drop-zone"
                     className={`file-upload-area ${dragOverImport ? 'dragover' : ''}`}
@@ -3929,6 +4042,16 @@ export default function App() {
                           支持单个 .proto 文件，压缩包 (.zip, .tar, .tar.gz) 或本地文件夹
                         </p>
                       </>
+                    ) : importProjectType === 'soap' ? (
+                      <>
+                        <p>
+                          <span className="upload-link" onClick={() => document.getElementById('proto-file-input')?.click()}>点击选择文件</span>
+                          {" 或拖拽至此处"}
+                        </p>
+                        <p style={{ fontSize: '0.75rem', opacity: 0.8 }}>
+                          支持 .wsdl / .xml (WSDL &amp; SoapUI)、含外部 .xsd 的 .zip 压缩包以及 Apifox 导出的 .json
+                        </p>
+                      </>
                     ) : (
                       <>
                         <p>
@@ -3945,7 +4068,7 @@ export default function App() {
                     type="file"
                     id="proto-file-input"
                     style={{ display: 'none' }}
-                    accept={importProjectType === 'grpc' ? ".proto,.zip,.tar,.gz,.tgz" : ".json,.xml"}
+                    accept={importProjectType === 'grpc' ? ".proto,.zip,.tar,.gz,.tgz" : importProjectType === 'soap' ? ".wsdl,.xml,.zip,.json" : ".json,.xml"}
                     onChange={(e) => {
                       if (e.target.files && e.target.files.length > 0) {
                         setImportFile(e.target.files[0]);
@@ -3987,14 +4110,22 @@ export default function App() {
                   <label>URL 配置文件地址</label>
                   <input
                     type="url"
-                    placeholder={importProjectType === 'grpc' ? "例如: http://example.com/service.proto 或 zip 文件地址" : "例如: http://example.com/openapi.json 或 apifox 导出 URL"}
+                    placeholder={
+                      importProjectType === 'grpc'
+                        ? "例如: http://example.com/service.proto 或 zip 文件地址"
+                        : importProjectType === 'soap'
+                        ? "例如: http://example.com/ws/service?wsdl"
+                        : "例如: http://example.com/openapi.json 或 apifox 导出 URL"
+                    }
                     className="form-input"
                     value={importURL}
                     onChange={(e) => setImportURL(e.target.value)}
                     required
                   />
                   <p style={{ fontSize: '0.75rem', opacity: 0.8, marginTop: '4px' }}>
-                    支持通过 HTTP(S) URL 加载接口配置文件（例如 Swagger API Docs URL）并导入项目。
+                    {importProjectType === 'soap'
+                      ? '支持在线 ?wsdl 地址（自动递归拉取外部引用 XSD / WSDL）以及远程 ZIP / Apifox / SoapUI 配置。'
+                      : '支持通过 HTTP(S) URL 加载接口配置文件（例如 Swagger API Docs URL）并导入项目。'}
                   </p>
                 </div>
               )}
@@ -4079,7 +4210,7 @@ export default function App() {
                       setUpdateURL('');
                     }}
                   >
-                    {selectedProject.project_type === 'restful' ? '本地文件' : '本地文件 / 文件夹'}
+                    {selectedProject.project_type === 'restful' || selectedProject.project_type === 'soap' ? '本地文件' : '本地文件 / 文件夹'}
                   </button>
                   <button
                     type="button"
@@ -4098,7 +4229,13 @@ export default function App() {
 
               {updateSourceType === 'file' ? (
                 <div className="form-group">
-                  <label>{selectedProject.project_type === 'restful' ? 'API 导出配置文件' : 'Proto 文件、压缩包或本地文件夹'}</label>
+                  <label>
+                    {selectedProject.project_type === 'restful'
+                      ? 'API 导出配置文件'
+                      : selectedProject.project_type === 'soap'
+                      ? 'WSDL / XSD 压缩包或 Apifox / SoapUI 导出文件'
+                      : 'Proto 文件、压缩包或本地文件夹'}
+                  </label>
                   <div
                     id="update-drop-zone"
                     className={`file-upload-area ${dragOverUpdate ? 'dragover' : ''}`}
@@ -4118,7 +4255,7 @@ export default function App() {
                     <Icon name={FaUpload} />
                     <p>
                       <span className="upload-link" onClick={() => document.getElementById('proto-update-file-input')?.click()}>点击选择新文件</span>
-                      {selectedProject.project_type !== 'restful' && (
+                      {selectedProject.project_type !== 'restful' && selectedProject.project_type !== 'soap' && (
                         <>
                           {" 或 "}
                           <span className="upload-link" onClick={handleSelectFolderForUpdate}>选择本地文件夹</span>
@@ -4127,8 +4264,10 @@ export default function App() {
                       {" 或拖拽至此处"}
                     </p>
                     <p style={{ fontSize: '0.75rem', opacity: 0.8 }}>
-                      {selectedProject.project_type === 'restful' 
+                      {selectedProject.project_type === 'restful'
                         ? "支持 Apifox 导出的 JSON, OpenAPI JSON (.json) 或 SoapUI 导出的 XML (.xml) 文件"
+                        : selectedProject.project_type === 'soap'
+                        ? "支持 .wsdl / .xml (WSDL & SoapUI)、含外部 .xsd 的 .zip 压缩包以及 Apifox 导出的 .json"
                         : "支持单个 .proto 文件，压缩包 (.zip, .tar, .tar.gz) 或本地文件夹"}
                     </p>
                   </div>
@@ -4136,7 +4275,13 @@ export default function App() {
                     type="file"
                     id="proto-update-file-input"
                     style={{ display: 'none' }}
-                    accept={selectedProject.project_type === 'restful' ? ".json,.xml" : ".proto,.zip,.tar,.gz,.tgz"}
+                    accept={
+                      selectedProject.project_type === 'restful'
+                        ? ".json,.xml"
+                        : selectedProject.project_type === 'soap'
+                        ? ".wsdl,.xml,.zip,.json"
+                        : ".proto,.zip,.tar,.gz,.tgz"
+                    }
                     onChange={(e) => {
                       if (e.target.files && e.target.files.length > 0) {
                         setUpdateFile(e.target.files[0]);

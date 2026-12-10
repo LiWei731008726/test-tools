@@ -55,9 +55,15 @@ export function ImportRestfulProject(arg1:string,arg2:string,arg3:string,arg4:st
 
 export function ImportRestfulProjectFromFilePath(arg1:string,arg2:string,arg3:string):Promise<db.ProtoProject>;
 
+export function ImportSOAPProject(arg1:string,arg2:string,arg3:string,arg4:string):Promise<db.ProtoProject>;
+
+export function ImportSOAPProjectFromFilePath(arg1:string,arg2:string,arg3:string):Promise<db.ProtoProject>;
+
 export function InvokeGRPC(arg1:number,arg2:number,arg3:string,arg4:string):Promise<db.CallHistory>;
 
 export function InvokeRESTful(arg1:number,arg2:number,arg3:string,arg4:string):Promise<db.CallHistory>;
+
+export function InvokeSOAP(arg1:number,arg2:number,arg3:string,arg4:string,arg5:string,arg6:string):Promise<db.CallHistory>;
 
 export function IsDirectory(arg1:string):Promise<boolean>;
 
@@ -88,3 +94,7 @@ export function UpdateProtoProjectFromFilePath(arg1:number,arg2:string,arg3:stri
 export function UpdateRestfulProject(arg1:number,arg2:string,arg3:string,arg4:string):Promise<db.ProtoProject>;
 
 export function UpdateRestfulProjectFromFilePath(arg1:number,arg2:string,arg3:string):Promise<db.ProtoProject>;
+
+export function UpdateSOAPProject(arg1:number,arg2:string,arg3:string,arg4:string):Promise<db.ProtoProject>;
+
+export function UpdateSOAPProjectFromFilePath(arg1:number,arg2:string,arg3:string):Promise<db.ProtoProject>;

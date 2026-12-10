@@ -1789,5 +1789,183 @@ service HdrService {
 	}
 }
 
+func TestSOAPProjectEndToEnd(t *testing.T) {
+	app := setupBatchTestApp(t)
+
+	// 1. 启动模拟 SOAP 服务端（同时处理 WSDL ?wsdl/?xsd=1 与 SOAP 1.1/1.2 调用）
+	extXSD := `<?xml version="1.0" encoding="UTF-8"?>
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="http://example.com/e2e">
+  <xsd:element name="EchoReq">
+    <xsd:complexType>
+      <xsd:sequence>
+        <xsd:element name="text" type="xsd:string"/>
+      </xsd:sequence>
+    </xsd:complexType>
+  </xsd:element>
+</xsd:schema>`
+
+	wsdlV1 := `<?xml version="1.0" encoding="UTF-8"?>
+<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/"
+                  xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+                  xmlns:soap12="http://schemas.xmlsoap.org/wsdl/soap12/"
+                  xmlns:tns="http://example.com/e2e"
+                  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                  targetNamespace="http://example.com/e2e">
+  <wsdl:types>
+    <xsd:schema targetNamespace="http://example.com/e2e">
+      <xsd:import namespace="http://example.com/e2e" schemaLocation="/ws/echo?xsd=1"/>
+    </xsd:schema>
+  </wsdl:types>
+  <wsdl:message name="EchoInput">
+    <wsdl:part name="parameters" element="tns:EchoReq"/>
+  </wsdl:message>
+  <wsdl:portType name="EchoPortType">
+    <wsdl:operation name="Echo">
+      <wsdl:input message="tns:EchoInput"/>
+    </wsdl:operation>
+  </wsdl:portType>
+  <wsdl:binding name="EchoSoap11" type="tns:EchoPortType">
+    <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="Echo">
+      <soap:operation soapAction="urn:Echo11"/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input>
+    </wsdl:operation>
+  </wsdl:binding>
+  <wsdl:binding name="EchoSoap12" type="tns:EchoPortType">
+    <soap12:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="Echo">
+      <soap12:operation soapAction="urn:Echo12"/>
+      <wsdl:input><soap12:body use="literal"/></wsdl:input>
+    </wsdl:operation>
+  </wsdl:binding>
+  <wsdl:service name="EchoSOAPService">
+    <wsdl:port name="EchoPort11" binding="tns:EchoSoap11">
+      <soap:address location="http://127.0.0.1/ws/echo11"/>
+    </wsdl:port>
+    <wsdl:port name="EchoPort12" binding="tns:EchoSoap12">
+      <soap12:address location="http://127.0.0.1/ws/echo12"/>
+    </wsdl:port>
+  </wsdl:service>
+</wsdl:definitions>`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+			if r.URL.Query().Get("xsd") == "1" {
+				_, _ = w.Write([]byte(extXSD))
+				return
+			}
+			_, _ = w.Write([]byte(wsdlV1))
+			return
+		}
+		ct := r.Header.Get("Content-Type")
+		sa := r.Header.Get("SOAPAction")
+		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+		_, _ = w.Write([]byte(fmt.Sprintf(`<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><EchoResponse><ct>%s</ct><sa>%s</sa></EchoResponse></soap:Body></soap:Envelope>`, ct, sa)))
+	}))
+	defer srv.Close()
+
+	// 2. 通过 URL 导入 WSDL（含外部 XSD）
+	proj, err := app.ImportProjectFromURL("EchoSOAP", srv.URL+"/ws/echo?wsdl", "soap", "v1")
+	if err != nil {
+		t.Fatalf("ImportProjectFromURL soap failed: %v", err)
+	}
+	if proj.ProjectType != "soap" || proj.CurrentVersion != "v1" {
+		t.Fatalf("unexpected imported soap project: %+v", proj)
+	}
+
+	methods, err := app.GetRPCMethods(proj.ID)
+	if err != nil || len(methods) != 2 {
+		t.Fatalf("expected 2 soap methods (1.1 & 1.2), got %d (err=%v)", len(methods), err)
+	}
+
+	// 验证模板生成
+	tpl, err := app.GenerateRequestTemplate(methods[0].ID)
+	if err != nil || !strings.Contains(tpl, "<text>string</text>") {
+		t.Fatalf("GenerateRequestTemplate for soap failed: tpl=%s err=%v", tpl, err)
+	}
+
+	// 3. 验证单次 SOAP 1.1 与 SOAP 1.2 调用
+	env, err := app.SaveEnvironment(0, "SOAP Test Env", srv.URL, 0, false, `{"X-Env-Var":"soap-ok"}`, 10)
+	if err != nil {
+		t.Fatalf("SaveEnvironment failed: %v", err)
+	}
+
+	var m11, m12 db.RPCMethod
+	for _, m := range methods {
+		if m.RequestType == "soap11" {
+			m11 = m
+		} else {
+			m12 = m
+		}
+	}
+
+	h11, err := app.InvokeSOAP(m11.ID, env.ID, tpl, `{}`, "", "")
+	if err != nil || !strings.HasPrefix(h11.GRPCStatus, "200") {
+		t.Fatalf("InvokeSOAP 1.1 failed: err=%v hist=%+v", err, h11)
+	}
+	if !strings.Contains(h11.ResponseJSON, "urn:Echo11") {
+		t.Fatalf("expected SOAPAction urn:Echo11 echoed in response, got:\n%s", h11.ResponseJSON)
+	}
+
+	h12, err := app.InvokeSOAP(m12.ID, env.ID, tpl, `{}`, "", "")
+	if err != nil || !strings.HasPrefix(h12.GRPCStatus, "200") {
+		t.Fatalf("InvokeSOAP 1.2 failed: err=%v hist=%+v", err, h12)
+	}
+	if !strings.Contains(h12.ResponseJSON, "application/soap+xml") || !strings.Contains(h12.ResponseJSON, "urn:Echo12") {
+		t.Fatalf("expected SOAP 1.2 Content-Type with action in response, got:\n%s", h12.ResponseJSON)
+	}
+
+	// 4. 验证 SOAP 批量并发调用
+	bRes, err := app.BatchInvoke(BatchInvokeRequest{
+		MethodID:      m11.ID,
+		EnvironmentID: env.ID,
+		RequestJSON:   tpl,
+		MetadataJSON:  `{}`,
+		SOAPVersion:   "soap11",
+		SOAPAction:    "urn:BatchAction",
+		TotalRequests: 3,
+		Concurrency:   2,
+	})
+	if err != nil || bRes.SuccessCount != 3 {
+		t.Fatalf("BatchInvoke soap failed: err=%v res=%+v", err, bRes)
+	}
+	if !strings.Contains(bRes.Items[0].ResponseJSON, "urn:BatchAction") {
+		t.Fatalf("expected overridden SOAPAction in batch response, got:\n%s", bRes.Items[0].ResponseJSON)
+	}
+
+	// 5. 验证更新为 Apifox JSON、切换回 v1 与 ZIP 导出
+	apifoxPayload := base64.StdEncoding.EncodeToString([]byte(`{
+		"apifoxProject": "1.0.0",
+		"info": { "name": "echo-soap" },
+		"apiCollection": [{
+			"name": "根目录",
+			"items": [{
+				"name": "EchoFromApifox",
+				"api": {
+					"method": "post",
+					"path": "/ws/apifox",
+					"requestBody": {
+						"type": "application/xml",
+						"examples": [{ "value": "<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\"><soap:Body><EchoFromApifox/></soap:Body></soap:Envelope>" }]
+					}
+				}
+			}]
+		}]
+	}`))
+	p2, err := app.UpdateSOAPProject(proj.ID, "soap.apifox.json", apifoxPayload, "v2")
+	if err != nil || p2.CurrentVersion != "v2" {
+		t.Fatalf("UpdateSOAPProject failed: %v", err)
+	}
+	if _, err := app.SwitchProjectVersion(proj.ID, proj.CurrentVersionID); err != nil {
+		t.Fatalf("SwitchProjectVersion back to v1 failed: %v", err)
+	}
+	zipB64, err := app.ExportProjectVersionZip(proj.ID, proj.CurrentVersionID)
+	if err != nil || zipB64 == "" {
+		t.Fatalf("ExportProjectVersionZip for soap failed: %v", err)
+	}
+}
+
+
 
 

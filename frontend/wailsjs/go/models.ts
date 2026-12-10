@@ -400,6 +400,8 @@ export namespace main {
 	    request_json: string;
 	    metadata_json: string;
 	    request_type: string;
+	    soap_version: string;
+	    soap_action: string;
 	    total_requests: number;
 	    concurrency: number;
 	    delay_ms: number;
@@ -416,6 +418,8 @@ export namespace main {
 	        this.request_json = source["request_json"];
 	        this.metadata_json = source["metadata_json"];
 	        this.request_type = source["request_type"];
+	        this.soap_version = source["soap_version"];
+	        this.soap_action = source["soap_action"];
 	        this.total_requests = source["total_requests"];
 	        this.concurrency = source["concurrency"];
 	        this.delay_ms = source["delay_ms"];
