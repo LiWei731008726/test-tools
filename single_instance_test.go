@@ -6,7 +6,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestSingleInstanceLogic(t *testing.T) {
@@ -41,8 +43,12 @@ func TestSingleInstanceLogic(t *testing.T) {
 	}
 
 	// 2. Start the single-instance listener on App
+	var showCalled atomic.Bool
 	app := &App{
 		ctx: context.Background(),
+		onShowWindow: func() {
+			showCalled.Store(true)
+		},
 	}
 
 	listener, err := app.startSingleInstanceListener()
@@ -89,6 +95,15 @@ func TestSingleInstanceLogic(t *testing.T) {
 	// Test checkAndActivateExisting directly
 	if !checkAndActivateExisting() {
 		t.Errorf("expected checkAndActivateExisting() to return true when listener is active")
+	}
+
+	// 验证 show 回调被正确触发
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for !showCalled.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !showCalled.Load() {
+		t.Errorf("expected onShowWindow callback to be triggered on show command")
 	}
 
 	// 4. Test listener cleanup

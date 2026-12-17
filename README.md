@@ -1,64 +1,66 @@
-# Proto API Workbench
+# Proto API Workbench (Viva 原生桌面版)
 
-基于 **Go + Wails v2 + React + TypeScript + SQLite** 构建的本地桌面端 **gRPC & RESTful 接口调试工作台**。
+基于 **Go + Viva (`github.com/vivaui/viva`) + SQLite** 构建的纯原生 GPU 渲染桌面端 **gRPC / RESTful / SOAP 接口调试工作台**。
+
+本分支 (`feat/viva-ui`) 彻底移除了 Wails、WebView 与前端 Node.js/React 构建链，所有界面直接通过操作系统原生窗口与 GPU 接口渲染（Windows Direct3D 11 / macOS Metal / Linux Vulkan），单可执行文件分发，静止时零轮询、零空闲 CPU 占用。
 
 ## 核心功能
 
 - **多协议项目导入与本地数据库存储**：
-  - 支持单个 `.proto`、`.zip` / `.tar` / `.tar.gz` 压缩包、本地文件夹及 HTTP(S) URL 导入 gRPC 项目；
+  - 支持单个 `.proto`、`.zip` / `.tar` / `.tar.gz` 压缩包、本地文件夹、拖拽及 HTTP(S) URL 导入 gRPC 项目；
   - 支持 Apifox JSON、OpenAPI/Swagger JSON、SoapUI XML 导入 RESTful 项目；
-  - 所有源码与接口快照均直接持久化至本地 SQLite 数据库，纯内存解析 `.proto`（含多级子目录 `import` 与内置 Well-Known Types）。
+  - 支持 WSDL / XSD 压缩包、在线 `?wsdl`、Apifox 与 SoapUI 导入 SOAP 1.1 / 1.2 项目；
+  - 所有源码与接口快照均直接持久化至本地 SQLite 数据库。
 - **项目多版本管理**：
-  - 每次更新项目自动保存新版本快照（默认使用当前毫秒时间戳作为版本号，支持导入/更新时自定义及事后随时修改）；
-  - 支持历史版本列表查看、一键切换/回滚（无损保留历史预设样例与调用记录）、单版本 ZIP 导出及历史版本删除。
+  - 支持历史版本列表查看、一键切换/回滚、行内修改版本号、单版本 ZIP 导出及历史版本删除。
 - **环境与公共请求头继承**：
   - 支持多环境配置（Host、端口、TLS、超时时间、项目级端口/BasePath 覆盖）与环境变量模板 `{{var}}`；
-  - 环境预设的公共 Headers / Metadata 自动继承注入到单次与批量请求中，并支持单次请求覆盖。
+  - 环境预设的公共 Headers / Metadata 自动继承注入到单次与批量请求中，并支持单次请求勾选禁用或覆盖。
 - **并发批量请求与结果快照**：
-  - 支持配置总请求数、并发数、间隔延迟及动态变量（`{{uuid}}`、`{{seq}}`、`{{index}}`、`{{timestamp}}`）；
-  - 实时进度推送，提供 QPS、成功率、Avg/Min/Max/P50/P95/P99 延迟统计与单条明细查看；
-  - 支持将批量结果保存至预设样例，以及将单次批量执行合并为 1 条批量调用历史记录并支持点击还原。
-- **桌面原生体验**：单实例防重复启动、系统托盘驻留、工作区多面板拖拽调整大小。
+  - 支持配置总请求数、并发协程数、间隔延迟及动态变量（`{{uuid}}`、`{{seq}}`、`{{index}}`、`{{timestamp}}`）；
+  - 实时进度推送，提供 QPS、成功率、Avg/Min/Max/P50/P95/P99 延迟统计与单条明细查看。
+- **桌面原生体验**：单实例防重复启动、Viva 原生系统托盘驻留（事件驱动无轮询）、多面板自由拖拽调整大小、暗色/亮色主题切换。
 
 ## 目录结构
 
 ```text
 proto-api/
-├── main.go                     # Wails 应用入口与窗口配置
-├── app.go                      # 后端业务方法与 Wails 绑定 API
+├── main.go                     # Viva 原生应用入口、单实例监听与窗口生命周期
+├── app.go                      # 后端核心业务与对话框适配
 ├── batch.go                    # 并发批量请求执行引擎
-├── tray.go                     # 系统托盘与最小化控制
+├── tray.go                     # Viva 原生系统托盘 (StatusItem)
 ├── single_instance.go          # 本地单实例锁与窗口唤醒
-├── app_test.go                 # 后端端到端集成测试
-├── single_instance_test.go     # 单实例单元测试
-├── internal/                   # 内部业务包
-│   ├── db/                     # SQLite Schema、迁移与 CRUD
-│   ├── grpc/                   # 动态 gRPC 调用客户端
-│   ├── proto/                  # .proto 纯内存提取、解析与模板生成
-│   └── restful/                # RESTful 配置解析与 HTTP 客户端
-├── frontend/                   # React + TypeScript + Vite 前端工程
-├── docs/                       # 架构与设计文档
-├── scripts/                    # 打包编译脚本 (build.ps1 / build.bat)
-└── build/                      # Wails 打包图标与平台资源
+├── ui_model.go                 # Viva 工作台状态模型与异步调度
+├── ui_layout.go                # 顶部导航与三栏工作区主布局
+├── ui_sidebar.go               # 左侧项目、版本、接口树与预设样例边栏
+├── ui_workspace.go             # 中央请求编辑与单次响应面板
+├── ui_batch.go                 # 批量并发配置弹窗与结果统计面板
+├── ui_history.go               # 右侧调用历史抽屉与分页筛选
+├── ui_modals.go                # 导入/更新/环境/保存样例/版本/确认弹窗
+├── ui_theme.go                 # 工作台深浅主题与复用组件
+├── ui_formatters.go            # JSON/XML 格式化、文件响应与 Metadata 工具
+├── headless_viva.go            # 无头 UI 验证入口 (-tags vivahead)
+├── internal/                   # 内部业务包 (db / grpc / proto / restful / soap)
+├── scripts/                    # 原生编译脚本 (build.ps1 / build.bat)
+└── build/                      # 应用图标资源与编译输出目录
 ```
 
 ## 开发与构建
 
-### 开发模式运行
+### 直接运行
 ```bash
-wails dev
+go run .
 ```
 
-### 运行测试
+### 运行测试（含 Viva 无头驱动 UI 测试）
 ```bash
-go test -v ./...
+go test -v -count=1 ./...
 ```
 
-### 前端单独构建
+### 无头布局与可访问性检查
 ```bash
-cd frontend
-npm install
-npm run build
+go build -tags vivahead -o build/bin/proto-api-head.exe .
+VIVA_HEADLESS=1 ./build/bin/proto-api-head.exe
 ```
 
 ### 打包生产可执行文件

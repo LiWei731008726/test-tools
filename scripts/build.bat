@@ -1,43 +1,25 @@
 @echo off
-pushd "%~dp0.."
 echo ===================================================
-echo  gRPC Workbench Wails Compilation Script
+echo  Proto API Workbench (Viva Native) Build Script
 echo ===================================================
 
-:: Check if Wails is installed
-where wails >nul 2>&1
-if %errorlevel% neq 0 (
-    echo [WARNING] Wails CLI is not installed or not in PATH.
-    echo Trying to install Wails CLI using go install...
-    go install github.com/wailsapp/wails/v2/cmd/wails@latest
-    
-    :: Try checking again
-    where wails >nul 2>&1
-    if %errorlevel% neq 0 (
-        :: Try checking GOBIN or standard GOPATH bin folder
-        if exist "%USERPROFILE%\go\bin\wails.exe" (
-            set "PATH=%PATH%;%USERPROFILE%\go\bin"
-            echo [INFO] Found wails at %%USERPROFILE%%\go\bin, added to local PATH.
-        ) else (
-            echo [ERROR] Failed to install or locate Wails. Please install it manually:
-            echo https://wails.io/docs/gettingstarted/installation
-            popd
-            pause
-            exit /b 1
-        )
-    )
-)
+set "PROJECT_ROOT=%~dp0.."
+set "OUTPUT_EXE=%PROJECT_ROOT%\build\bin\proto-api.exe"
 
-echo [INFO] Building gRPC Workbench...
-wails build -clean
+if not exist "%PROJECT_ROOT%\build\bin" mkdir "%PROJECT_ROOT%\build\bin"
 
-if %errorlevel% equ 0 (
+pushd "%PROJECT_ROOT%"
+echo [INFO] Building pure Go + Viva native executable...
+go build -ldflags="-s -w -H windowsgui" -o "%OUTPUT_EXE%" .
+set "BUILD_EXIT=%errorlevel%"
+popd
+
+if "%BUILD_EXIT%"=="0" (
     echo ===================================================
     echo  [SUCCESS] Compilation complete!
-    echo  Executable location: build\bin\proto-api.exe
+    echo  Executable: build\bin\proto-api.exe
     echo ===================================================
 ) else (
-    echo [ERROR] Compilation failed. Please check build errors above.
+    echo [ERROR] Compilation failed. Exit code: %BUILD_EXIT%
+    exit /b %BUILD_EXIT%
 )
-popd
-pause

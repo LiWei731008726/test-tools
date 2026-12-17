@@ -1087,4 +1087,3 @@ func ImportProtoProjectFromDirectory(projectName string, srcDir string, projects
 
 	return project, methods, nil
 }
-

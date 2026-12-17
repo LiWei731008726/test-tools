@@ -121,7 +121,7 @@ func traverseSoapUIResources(resources []SoapUIResource, parentPath string, fold
 		} else {
 			currentPath = parentPath + "/" + cleanResPath
 		}
-		
+
 		currentPath = strings.ReplaceAll(currentPath, "//", "/")
 		if !strings.HasPrefix(currentPath, "/") {
 			currentPath = "/" + currentPath

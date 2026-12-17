@@ -163,7 +163,7 @@ func TestInvokeRESTful_POST_FileUpload(t *testing.T) {
 			t.Errorf("failed to get form file: %v", err)
 		}
 		defer file.Close()
-		
+
 		if !strings.Contains(header.Filename, "test-upload-") {
 			t.Errorf("unexpected filename: %s", header.Filename)
 		}
@@ -171,7 +171,7 @@ func TestInvokeRESTful_POST_FileUpload(t *testing.T) {
 		if string(content) != "Hello uploaded file!" {
 			t.Errorf("unexpected file content: %s", string(content))
 		}
-		
+
 		_, _ = w.Write([]byte("ok"))
 	}))
 	defer server.Close()

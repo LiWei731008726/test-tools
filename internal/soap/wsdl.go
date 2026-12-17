@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	maxImportDepth   = 16
+	maxImportDepth    = 16
 	maxXSDExpandDepth = 8
 )
 
@@ -56,9 +56,9 @@ type wsdlPortType struct {
 }
 
 type wsdlOperation struct {
-	Name   string       `xml:"name,attr"`
-	Input  *wsdlParam   `xml:"input"`
-	Output *wsdlParam   `xml:"output"`
+	Name   string     `xml:"name,attr"`
+	Input  *wsdlParam `xml:"input"`
+	Output *wsdlParam `xml:"output"`
 }
 
 type wsdlParam struct {
@@ -206,8 +206,8 @@ type xsdSimpleType struct {
 }
 
 type xsdRestriction struct {
-	Base         string            `xml:"base,attr"`
-	Enumerations []xsdEnumeration  `xml:"enumeration"`
+	Base         string           `xml:"base,attr"`
+	Enumerations []xsdEnumeration `xml:"enumeration"`
 }
 
 type xsdEnumeration struct {

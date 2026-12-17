@@ -375,4 +375,3 @@ func InvokeRESTfulWithClient(
 
 	return result, nil
 }
-

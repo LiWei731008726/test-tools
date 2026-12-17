@@ -1,19 +1,11 @@
-# Wails 与前端构建产物
+# 编译输出与二进制产物
 build/bin/
-frontend/dist/
-frontend/package.json.md5
-
-# 编译出的可执行文件与二进制产物
 *.exe
 *.dll
 *.so
 *.dylib
 *.out
 *.test
-
-# 依赖目录
-node_modules/
-frontend/node_modules/
 
 # 本地 SQLite 数据库与运行日志
 *.db

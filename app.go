@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -26,42 +27,47 @@ import (
 	"grpc-workbench/internal/soap"
 
 	"github.com/google/uuid"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
+	vivaapp "github.com/vivaui/viva/app"
 )
 
-// App struct
+// App 后端业务核心结构，管理数据库、各协议请求与 Viva 运行时回调
 type App struct {
 	ctx              context.Context
 	sqlDB            *sql.DB
 	projectsDir      string
 	reallyExit       bool
 	instanceListener net.Listener
-	wailsReady       bool
 	batchMu          sync.Mutex
 	batchCancel      context.CancelFunc
+
+	// 运行时 UI 回调（由 Viva 主界面或单元测试注入）
+	openFileFn      func(title string) (string, error)
+	openDirFn       func(title string) (string, error)
+	saveFileFn      func(title, defaultFilename string) (string, error)
+	onBatchProgress func(ev BatchProgressEvent)
+	onShowWindow    func()
+	onQuitApp       func()
 }
 
-// NewApp creates a new App application struct
+// NewApp 创建后端应用实例
 func NewApp() *App {
 	return &App{}
 }
 
-// startup is called when the app starts. The context is saved
-// so we can call the runtime methods
+// startup 初始化数据库连接、迁移历史项目并设置项目目录
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	a.wailsReady = true
 
-	// Init Database
+	// 初始化数据库
 	dbPath, err := db.GetDBPath()
 	if err != nil {
-		fmt.Printf("Error getting DB path: %v\n", err)
+		fmt.Printf("[ERROR] Failed to get DB path: %v\n", err)
 		return
 	}
 
 	sqlDB, err := db.InitDB(dbPath)
 	if err != nil {
-		fmt.Printf("Error initializing DB: %v\n", err)
+		fmt.Printf("[ERROR] Failed to initialize DB: %v\n", err)
 		return
 	}
 	a.sqlDB = sqlDB
@@ -69,17 +75,14 @@ func (a *App) startup(ctx context.Context) {
 	// 启动时自动迁移历史磁盘/旧版项目到数据库版本体系
 	a.migrateLegacyProjectsToDB()
 
-	// Init projects dir
+	// 初始化项目文件目录
 	projDir, err := db.GetProjectsDir()
 	if err != nil {
-		fmt.Printf("Error getting projects dir: %v\n", err)
+		fmt.Printf("[ERROR] Failed to get projects dir: %v\n", err)
 		return
 	}
 	a.projectsDir = projDir
-
-	// Setup tray and window minimize monitoring
-	a.setupSystray()
-	a.monitorMinimize()
+	fmt.Printf("[INFO] Backend initialized successfully, db=%s\n", dbPath)
 }
 
 // shutdown is called when the app closes
@@ -1194,11 +1197,19 @@ func (a *App) ExportProjectVersionZip(projectID int64, versionID int64) (string,
 	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
-// SelectDirectory opens a directory dialog and returns the selected path
+// SelectDirectory 打开系统文件夹选择对话框并返回选中路径
 func (a *App) SelectDirectory() (string, error) {
-	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "选择 Proto 项目所在的文件夹",
+	const title = "选择 Proto 项目所在的文件夹"
+	if a.openDirFn != nil {
+		return a.openDirFn(title)
+	}
+	dir, err := vivaapp.OpenDirectory(vivaapp.OpenDirectoryOptions{
+		Title: title,
 	})
+	if errors.Is(err, vivaapp.ErrCanceled) {
+		return "", nil
+	}
+	return dir, err
 }
 
 // IsDirectory returns true if the path is a directory
@@ -1808,28 +1819,48 @@ func (a *App) SaveProjectEnvConfig(projectID int64, envID int64, port int, baseP
 	return db.SaveProjectEnvConfig(a.sqlDB, cfg)
 }
 
-// SelectFile opens a file selection dialog and returns the selected path
+// SelectFile 打开系统文件选择对话框并返回选中文件路径
 func (a *App) SelectFile() (string, error) {
-	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "选择要上传的文件",
+	const title = "选择要上传的文件"
+	if a.openFileFn != nil {
+		return a.openFileFn(title)
+	}
+	files, err := vivaapp.OpenFiles(vivaapp.OpenFileOptions{
+		Title:         title,
+		AllowMultiple: false,
 	})
+	if errors.Is(err, vivaapp.ErrCanceled) || len(files) == 0 {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return files[0], nil
 }
 
-// SaveFile opens a save dialog for saving binary file data (base64) to disk
+// SaveFile 打开系统保存对话框并将 Base64 编码的二进制数据写入本地磁盘
 func (a *App) SaveFile(defaultFilename string, fileDataB64 string) (string, error) {
 	data, err := base64.StdEncoding.DecodeString(fileDataB64)
 	if err != nil {
-		return "", fmt.Errorf("解码文件内容失败: %w", err)
+		return "", fmt.Errorf("failed to decode file content: %w", err)
 	}
-	savePath, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-		Title:           "保存下载文件",
-		DefaultFilename: defaultFilename,
-	})
+	var savePath string
+	if a.saveFileFn != nil {
+		savePath, err = a.saveFileFn("保存下载文件", defaultFilename)
+	} else {
+		savePath, err = vivaapp.SaveFile(vivaapp.SaveFileOptions{
+			Title:         "保存下载文件",
+			SuggestedName: defaultFilename,
+		})
+	}
+	if errors.Is(err, vivaapp.ErrCanceled) {
+		return "", nil
+	}
 	if err != nil || savePath == "" {
 		return "", err
 	}
 	if err := os.WriteFile(savePath, data, 0644); err != nil {
-		return "", fmt.Errorf("保存文件失败: %w", err)
+		return "", fmt.Errorf("failed to write file: %w", err)
 	}
 	return savePath, nil
 }
@@ -2267,7 +2298,3 @@ func (a *App) migrateLegacyProjectsToDB() {
 			lp.id, lp.name, lp.projectType, verStr, versionID, len(protoFiles))
 	}
 }
-
-
-
-

@@ -20,7 +20,6 @@ import (
 	"grpc-workbench/internal/soap"
 
 	"github.com/jhump/protoreflect/desc"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 	googlegrpc "google.golang.org/grpc"
 )
 
@@ -537,10 +536,10 @@ func (a *App) CancelBatchInvoke() bool {
 	return false
 }
 
-// emitBatchProgress 仅在 Wails 运行时就绪后向前端派发进度事件，避免单元测试时触发 runtime nil context panic
+// emitBatchProgress 通过注入的进度回调向 Viva UI 派发批量请求实时进度
 func (a *App) emitBatchProgress(ev BatchProgressEvent) {
-	if a.wailsReady && a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "batch:progress", ev)
+	if a.onBatchProgress != nil {
+		a.onBatchProgress(ev)
 	}
 }
 

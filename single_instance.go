@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 const lockFileName = "grpc-workbench.lock"
@@ -81,16 +79,8 @@ func (a *App) startSingleInstanceListener() (net.Listener, error) {
 				}
 				cmd := strings.TrimSpace(string(buf[:n]))
 				if cmd == "show" {
-					// Wait a brief moment if ctx is not set yet
-					for i := 0; i < 10; i++ {
-						if a.ctx != nil {
-							break
-						}
-						time.Sleep(100 * time.Millisecond)
-					}
-					if a.wailsReady && a.ctx != nil {
-						runtime.WindowShow(a.ctx)
-						runtime.WindowUnminimise(a.ctx)
+					if a.onShowWindow != nil {
+						a.onShowWindow()
 					}
 				}
 			}(conn)

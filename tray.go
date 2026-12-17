@@ -1,94 +1,98 @@
 package main
 
 import (
-	"context"
+	"bytes"
 	_ "embed"
-	stdruntime "runtime"
-	"time"
+	"fmt"
+	"image"
+	_ "image/png"
 
-	"github.com/gogpu/systray"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
+	vivaapp "github.com/vivaui/viva/app"
 )
 
 //go:embed build/appicon.png
 var iconData []byte
 
-// setupSystray initializes the system tray icon and context menu
-func (a *App) setupSystray() {
-	go func() {
-		stdruntime.LockOSThread()
-		tray := systray.New()
-		tray.SetIcon(iconData)
-		tray.SetTooltip("gRPC Workbench")
-
-		// Create menu
-		menu := systray.NewMenu()
-
-		menu.Add("显示打开程序", func() {
-			if a.ctx != nil {
-				runtime.WindowShow(a.ctx)
-				runtime.WindowUnminimise(a.ctx)
-			}
-		})
-
-		menu.AddSeparator()
-
-		menu.Add("退出", func() {
-			a.reallyExit = true
-			if a.ctx != nil {
-				runtime.Quit(a.ctx)
-			}
-			tray.Remove()
-		})
-
-		tray.SetMenu(menu)
-
-		// Double click action to restore the window
-		tray.OnDoubleClick(func() {
-			if a.ctx != nil {
-				runtime.WindowShow(a.ctx)
-				runtime.WindowUnminimise(a.ctx)
-			}
-		})
-
-		// Left click action to restore the window as well (good for user experience)
-		tray.OnClick(func() {
-			if a.ctx != nil {
-				runtime.WindowShow(a.ctx)
-				runtime.WindowUnminimise(a.ctx)
-			}
-		})
-
-		tray.Show()
-		_ = tray.Run()
-	}()
-}
-
-// monitorMinimize polls the window state to hide it when minimized
-func (a *App) monitorMinimize() {
-	go func() {
-		wasMinimised := false
-		for {
-			time.Sleep(200 * time.Millisecond)
-			if a.ctx == nil {
-				continue
-			}
-			isMinimised := runtime.WindowIsMinimised(a.ctx)
-			if isMinimised && !wasMinimised {
-				runtime.WindowHide(a.ctx)
-				wasMinimised = true
-			} else if !isMinimised {
-				wasMinimised = false
-			}
-		}
-	}()
-}
-
-// beforeClose is called before the window is closed (e.g. via clicking X)
-func (a *App) beforeClose(ctx context.Context) (prevent bool) {
-	if a.reallyExit {
-		return false // Allow actual shutdown
+// decodeWindowIcon 将嵌入的 PNG 图标解码为 Viva 所需的 RGBA 像素格式
+func decodeWindowIcon() vivaapp.WindowIcon {
+	img, _, err := image.Decode(bytes.NewReader(iconData))
+	if err != nil {
+		fmt.Printf("[WARN] Failed to decode embedded appicon.png: %v\n", err)
+		return vivaapp.WindowIcon{}
 	}
-	runtime.WindowHide(ctx)
-	return true // Prevent actual shutdown, keep running in background
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	size := w
+	if h < size {
+		size = h
+	}
+	if size <= 0 {
+		return vivaapp.WindowIcon{}
+	}
+	rgba := make([]byte, size*size*4)
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			r, g, bl, a := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			idx := (y*size + x) * 4
+			rgba[idx] = uint8(r >> 8)
+			rgba[idx+1] = uint8(g >> 8)
+			rgba[idx+2] = uint8(bl >> 8)
+			rgba[idx+3] = uint8(a >> 8)
+		}
+	}
+	return vivaapp.WindowIcon{
+		Size: size,
+		RGBA: rgba,
+	}
+}
+
+// setupVivaSystray 使用 Viva 原生 StatusItem 注册系统托盘与右键菜单（事件驱动，无轮询）
+func setupVivaSystray(vivaApp *vivaapp.Application, winIcon vivaapp.WindowIcon, onShow func(), onQuit func()) *vivaapp.StatusItem {
+	if vivaApp == nil {
+		return nil
+	}
+	var statusIcon vivaapp.StatusIcon
+	if winIcon.Size > 0 && len(winIcon.RGBA) > 0 {
+		statusIcon = winIcon.StatusIcon(32)
+	}
+	item, err := vivaApp.AddStatusItem(vivaapp.StatusItemConfig{
+		Tooltip: "Proto API Workbench",
+		Icon:    statusIcon,
+		OnClick: func(vivaapp.StatusClick) {
+			if onShow != nil {
+				onShow()
+			}
+		},
+		Menu: func() []vivaapp.MenuItem {
+			return []vivaapp.MenuItem{
+				{
+					Title: "显示主窗口",
+					ID:    "show",
+					OnSelect: func() {
+						if onShow != nil {
+							onShow()
+						}
+					},
+				},
+				{
+					Separator: true,
+				},
+				{
+					Title: "退出",
+					ID:    "quit",
+					OnSelect: func() {
+						if onQuit != nil {
+							onQuit()
+						}
+					},
+				},
+			}
+		},
+	})
+	if err != nil {
+		fmt.Printf("[WARN] Failed to register system tray item: %v\n", err)
+		return nil
+	}
+	fmt.Printf("[INFO] Viva native system tray registered\n")
+	return item
 }

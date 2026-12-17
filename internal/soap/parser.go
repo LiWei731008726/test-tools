@@ -337,12 +337,12 @@ type apifoxSOAPTreeItem struct {
 }
 
 type apifoxSOAPAPI struct {
-	Method      string                 `json:"method"`
-	Path        string                 `json:"path"`
-	OperationID string                 `json:"operationId"`
-	Parameters  apifoxSOAPParameters   `json:"parameters"`
-	RequestBody apifoxSOAPRequestBody  `json:"requestBody"`
-	Cases       []apifoxSOAPCase       `json:"cases"`
+	Method      string                `json:"method"`
+	Path        string                `json:"path"`
+	OperationID string                `json:"operationId"`
+	Parameters  apifoxSOAPParameters  `json:"parameters"`
+	RequestBody apifoxSOAPRequestBody `json:"requestBody"`
+	Cases       []apifoxSOAPCase      `json:"cases"`
 }
 
 type apifoxSOAPParameters struct {
@@ -355,9 +355,9 @@ type apifoxSOAPHeader struct {
 }
 
 type apifoxSOAPRequestBody struct {
-	Type     string                   `json:"type"`
-	Example  string                   `json:"example"`
-	Examples []apifoxSOAPBodyExample  `json:"examples"`
+	Type     string                  `json:"type"`
+	Example  string                  `json:"example"`
+	Examples []apifoxSOAPBodyExample `json:"examples"`
 }
 
 type apifoxSOAPBodyExample struct {
@@ -555,12 +555,12 @@ type soapUIProject struct {
 }
 
 type soapUIInterface struct {
-	Name        string             `xml:"name,attr"`
-	Type        string             `xml:"type,attr"`
-	XSIType     string             `xml:"http://www.w3.org/2001/XMLSchema-instance type,attr"`
-	SOAPVersion string             `xml:"soapVersion,attr"`
-	Endpoints   []string           `xml:"endpoints>endpoint"`
-	Operations  []soapUIOperation  `xml:"operation"`
+	Name        string            `xml:"name,attr"`
+	Type        string            `xml:"type,attr"`
+	XSIType     string            `xml:"http://www.w3.org/2001/XMLSchema-instance type,attr"`
+	SOAPVersion string            `xml:"soapVersion,attr"`
+	Endpoints   []string          `xml:"endpoints>endpoint"`
+	Operations  []soapUIOperation `xml:"operation"`
 }
 
 type soapUIOperation struct {

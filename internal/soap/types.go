@@ -28,15 +28,15 @@ type ParsedExample struct {
 
 // ParsedOperation 表示从 WSDL / Apifox / SoapUI 解析出的单个 SOAP 操作
 type ParsedOperation struct {
-	ServiceName     string          `json:"service_name"`     // 服务名或目录分组名，映射至 rpc_methods.PackageName
-	EndpointPath    string          `json:"endpoint_path"`    // HTTP 请求路径，映射至 rpc_methods.ServiceName
-	EndpointURL     string          `json:"endpoint_url"`     // 原始完整地址（供参考与默认模板）
-	OperationName   string          `json:"operation_name"`   // 操作名称，映射至 rpc_methods.MethodName
-	SOAPVersion     string          `json:"soap_version"`     // "soap11" 或 "soap12"，映射至 rpc_methods.RequestType
-	SOAPAction      string          `json:"soap_action"`      // SOAPAction 头或 action 参数
-	Namespace       string          `json:"namespace"`        // 目标命名空间
-	RequestTemplate string          `json:"request_template"` // 默认 XML 请求模板
-	ContentType     string          `json:"content_type"`     // 默认 Content-Type
+	ServiceName     string          `json:"service_name"`       // 服务名或目录分组名，映射至 rpc_methods.PackageName
+	EndpointPath    string          `json:"endpoint_path"`      // HTTP 请求路径，映射至 rpc_methods.ServiceName
+	EndpointURL     string          `json:"endpoint_url"`       // 原始完整地址（供参考与默认模板）
+	OperationName   string          `json:"operation_name"`     // 操作名称，映射至 rpc_methods.MethodName
+	SOAPVersion     string          `json:"soap_version"`       // "soap11" 或 "soap12"，映射至 rpc_methods.RequestType
+	SOAPAction      string          `json:"soap_action"`        // SOAPAction 头或 action 参数
+	Namespace       string          `json:"namespace"`          // 目标命名空间
+	RequestTemplate string          `json:"request_template"`   // 默认 XML 请求模板
+	ContentType     string          `json:"content_type"`       // 默认 Content-Type
 	Examples        []ParsedExample `json:"examples,omitempty"` // 关联的预设请求样例列表
 }
 

@@ -943,7 +943,7 @@ func TestProjectEnvOverrides(t *testing.T) {
 	// 4. Start a mock server on port 9899 (matching the override!)
 	serverPort := 9899
 	serverAddr := fmt.Sprintf("127.0.0.1:%d", serverPort)
-	
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/statement-query-service/statements", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
@@ -958,7 +958,7 @@ func TestProjectEnvOverrides(t *testing.T) {
 		t.Skipf("Port %d is occupied, skipping call execution test: %v", serverPort, err)
 		return
 	}
-	
+
 	httpServer := &http.Server{Handler: mux}
 	go func() {
 		_ = httpServer.Serve(listener)
@@ -1978,7 +1978,3 @@ func TestSOAPProjectEndToEnd(t *testing.T) {
 		t.Fatalf("ExportProjectVersionZip for soap failed: %v", err)
 	}
 }
-
-
-
-

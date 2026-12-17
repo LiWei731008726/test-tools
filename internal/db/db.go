@@ -97,23 +97,23 @@ type RequestExample struct {
 }
 
 type CallHistory struct {
-	ID              int64     `json:"id"`
-	MethodID        int64     `json:"method_id"`
-	EnvironmentID   int64     `json:"environment_id"`
-	RequestJSON     string    `json:"request_json"`
-	MetadataJSON    string    `json:"metadata_json"`
-	ResponseJSON    string    `json:"response_json"`
-	GRPCStatus      string    `json:"grpc_status"`
-	ErrorMessage    string    `json:"error_message"`
-	ElapsedMS       int64     `json:"elapsed_ms"`
-	IsBatch         bool      `json:"is_batch"`
-	BatchSummary    string    `json:"batch_summary"`
-	CreatedAt       time.Time `json:"created_at"`
+	ID            int64     `json:"id"`
+	MethodID      int64     `json:"method_id"`
+	EnvironmentID int64     `json:"environment_id"`
+	RequestJSON   string    `json:"request_json"`
+	MetadataJSON  string    `json:"metadata_json"`
+	ResponseJSON  string    `json:"response_json"`
+	GRPCStatus    string    `json:"grpc_status"`
+	ErrorMessage  string    `json:"error_message"`
+	ElapsedMS     int64     `json:"elapsed_ms"`
+	IsBatch       bool      `json:"is_batch"`
+	BatchSummary  string    `json:"batch_summary"`
+	CreatedAt     time.Time `json:"created_at"`
 	// Additional info for UI queries
-	ProjectName     string    `json:"project_name,omitempty"`
-	ServiceName     string    `json:"service_name,omitempty"`
-	MethodName      string    `json:"method_name,omitempty"`
-	EnvironmentName string    `json:"environment_name,omitempty"`
+	ProjectName     string `json:"project_name,omitempty"`
+	ServiceName     string `json:"service_name,omitempty"`
+	MethodName      string `json:"method_name,omitempty"`
+	EnvironmentName string `json:"environment_name,omitempty"`
 }
 
 func GetDBPath() (string, error) {
