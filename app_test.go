@@ -1934,7 +1934,7 @@ func TestSOAPProjectEndToEnd(t *testing.T) {
 		t.Fatalf("expected overridden SOAPAction in batch response, got:\n%s", bRes.Items[0].ResponseJSON)
 	}
 
-	// 5. 验证更新为 Apifox JSON、切换回 v1 与 ZIP 导出
+	// 5. 验证更新为 Apifox JSON（含 cases 用例）、切换回 v1 与 ZIP 导出
 	apifoxPayload := base64.StdEncoding.EncodeToString([]byte(`{
 		"apifoxProject": "1.0.0",
 		"info": { "name": "echo-soap" },
@@ -1948,7 +1948,16 @@ func TestSOAPProjectEndToEnd(t *testing.T) {
 					"requestBody": {
 						"type": "application/xml",
 						"examples": [{ "value": "<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\"><soap:Body><EchoFromApifox/></soap:Body></soap:Envelope>" }]
-					}
+					},
+					"cases": [{
+						"name": "默认样例",
+						"parameters": {
+							"header": [{ "name": "X-Case-Header", "value": "case-val", "enable": true, "isDelete": false }]
+						},
+						"requestBody": {
+							"data": "<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\"><soap:Body><EchoFromApifox><id>99</id></EchoFromApifox></soap:Body></soap:Envelope>"
+						}
+					}]
 				}
 			}]
 		}]
@@ -1956,6 +1965,10 @@ func TestSOAPProjectEndToEnd(t *testing.T) {
 	p2, err := app.UpdateSOAPProject(proj.ID, "soap.apifox.json", apifoxPayload, "v2")
 	if err != nil || p2.CurrentVersion != "v2" {
 		t.Fatalf("UpdateSOAPProject failed: %v", err)
+	}
+	examplesV2, err := app.GetProjectExamples(proj.ID)
+	if err != nil || len(examplesV2) != 1 || examplesV2[0].Name != "默认样例" || !strings.Contains(examplesV2[0].RequestJSON, "<id>99</id>") {
+		t.Fatalf("expected 1 persisted apifox example after UpdateSOAPProject, got %+v (err=%v)", examplesV2, err)
 	}
 	if _, err := app.SwitchProjectVersion(proj.ID, proj.CurrentVersionID); err != nil {
 		t.Fatalf("SwitchProjectVersion back to v1 failed: %v", err)

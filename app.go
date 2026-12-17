@@ -274,9 +274,11 @@ func saveNewRestfulVersionTx(
 	return versionID, versionStr, nil
 }
 
-// convertSOAPOpsToRPCMethods 将解析出的 SOAP 操作列表转换为统一的 RPCMethod 结构，并保证主键三元组唯一
-func convertSOAPOpsToRPCMethods(ops []soap.ParsedOperation) []db.RPCMethod {
+// convertSOAPOpsToRPCMethods 将解析出的 SOAP 操作列表转换为统一的 RPCMethod 结构，
+// 并返回按方法三元组键索引的预设样例映射，确保重名方法追加版本后缀时样例仍能精确对齐。
+func convertSOAPOpsToRPCMethods(ops []soap.ParsedOperation) ([]db.RPCMethod, map[string][]soap.ParsedExample) {
 	methods := make([]db.RPCMethod, 0, len(ops))
+	examplesByMethod := make(map[string][]soap.ParsedExample)
 	seen := make(map[string]bool, len(ops))
 	for _, op := range ops {
 		svcGroup := strings.TrimSpace(op.ServiceName)
@@ -304,10 +306,18 @@ func convertSOAPOpsToRPCMethods(ops []soap.ParsedOperation) []db.RPCMethod {
 			uniqueMethodName = fmt.Sprintf("%s (%s)", opName, suffix)
 			key = svcGroup + "|" + epPath + "|" + uniqueMethodName
 			if seen[key] {
+				// 若同一接口在同目录同路径下重复出现，仅追加其附带的预设样例
+				if len(op.Examples) > 0 {
+					examplesByMethod[key] = append(examplesByMethod[key], op.Examples...)
+				}
 				continue
 			}
 		}
 		seen[key] = true
+
+		if len(op.Examples) > 0 {
+			examplesByMethod[key] = append(examplesByMethod[key], op.Examples...)
+		}
 
 		metaJSON := soap.MarshalMethodMeta(soap.MethodMeta{
 			SOAPAction:      op.SOAPAction,
@@ -325,10 +335,81 @@ func convertSOAPOpsToRPCMethods(ops []soap.ParsedOperation) []db.RPCMethod {
 			ResponseType: metaJSON,
 		})
 	}
-	return methods
+	return methods, examplesByMethod
 }
 
-// saveNewSOAPVersionTx 在事务中保存新的 SOAP 版本快照、多文件源码（如有）并同步方法列表
+// syncSOAPExamplesTx 在事务中将解析出的 SOAP 用例幂等写入 request_examples 表
+func syncSOAPExamplesTx(tx *sql.Tx, projectID int64, examplesByMethod map[string][]soap.ParsedExample) (int, error) {
+	if len(examplesByMethod) == 0 {
+		return 0, nil
+	}
+
+	rows, err := tx.Query(`SELECT id, package_name, service_name, method_name FROM rpc_methods WHERE project_id = ? AND is_active = 1`, projectID)
+	if err != nil {
+		return 0, err
+	}
+	methodIDMap := make(map[string]int64)
+	for rows.Next() {
+		var id int64
+		var pkg, svc, mth string
+		if scanErr := rows.Scan(&id, &pkg, &svc, &mth); scanErr != nil {
+			rows.Close()
+			return 0, scanErr
+		}
+		methodIDMap[pkg+"|"+svc+"|"+mth] = id
+	}
+	rows.Close()
+
+	selectStmt, err := tx.Prepare(`SELECT id FROM request_examples WHERE method_id = ? AND name = ?`)
+	if err != nil {
+		return 0, err
+	}
+	defer selectStmt.Close()
+
+	insertStmt, err := tx.Prepare(`INSERT INTO request_examples (method_id, name, request_json, metadata_json, response_example_json, batch_result_json, created_at, updated_at) VALUES (?, ?, ?, ?, '', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	if err != nil {
+		return 0, err
+	}
+	defer insertStmt.Close()
+
+	updateStmt, err := tx.Prepare(`UPDATE request_examples SET request_json = ?, metadata_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+	if err != nil {
+		return 0, err
+	}
+	defer updateStmt.Close()
+
+	importedCount := 0
+	for key, exList := range examplesByMethod {
+		methodID, ok := methodIDMap[key]
+		if !ok {
+			continue
+		}
+		for _, ex := range exList {
+			metaJSON := strings.TrimSpace(ex.MetadataJSON)
+			if metaJSON == "" {
+				metaJSON = "{}"
+			}
+			var existingID int64
+			err := selectStmt.QueryRow(methodID, ex.Name).Scan(&existingID)
+			if err == sql.ErrNoRows {
+				if _, execErr := insertStmt.Exec(methodID, ex.Name, ex.RequestBody, metaJSON); execErr != nil {
+					return 0, execErr
+				}
+				importedCount++
+			} else if err == nil {
+				if _, execErr := updateStmt.Exec(ex.RequestBody, metaJSON, existingID); execErr != nil {
+					return 0, execErr
+				}
+				importedCount++
+			} else {
+				return 0, err
+			}
+		}
+	}
+	return importedCount, nil
+}
+
+// saveNewSOAPVersionTx 在事务中保存新的 SOAP 版本快照、多文件源码（如有）并同步方法列表与预设样例
 func saveNewSOAPVersionTx(
 	tx *sql.Tx,
 	projectID int64,
@@ -338,15 +419,16 @@ func saveNewSOAPVersionTx(
 	rawData []byte,
 	files []soap.SOAPSourceFile,
 	methods []db.RPCMethod,
-) (int64, string, error) {
+	examplesByMethod map[string][]soap.ParsedExample,
+) (int64, string, int, error) {
 	versionStr, err := db.ResolveVersionNameTx(tx, projectID, requestedVersion)
 	if err != nil {
-		return 0, "", err
+		return 0, "", 0, err
 	}
 
 	snapshotBytes, err := json.Marshal(methods)
 	if err != nil {
-		return 0, "", fmt.Errorf("failed to marshal soap methods snapshot: %w", err)
+		return 0, "", 0, fmt.Errorf("failed to marshal soap methods snapshot: %w", err)
 	}
 
 	fileCount := len(files)
@@ -365,7 +447,7 @@ func saveNewSOAPVersionTx(
 		MethodCount:         len(methods),
 	})
 	if err != nil {
-		return 0, "", fmt.Errorf("failed to insert soap project version: %w", err)
+		return 0, "", 0, fmt.Errorf("failed to insert soap project version: %w", err)
 	}
 
 	if len(files) > 0 {
@@ -381,20 +463,25 @@ func saveNewSOAPVersionTx(
 			})
 		}
 		if err := db.InsertVersionFilesTx(tx, dbFiles); err != nil {
-			return 0, "", fmt.Errorf("failed to insert soap version files: %w", err)
+			return 0, "", 0, fmt.Errorf("failed to insert soap version files: %w", err)
 		}
 	}
 
 	if err := db.SyncProjectMethodsTx(tx, projectID, methods); err != nil {
-		return 0, "", fmt.Errorf("failed to sync soap methods: %w", err)
+		return 0, "", 0, fmt.Errorf("failed to sync soap methods: %w", err)
+	}
+
+	exampleCount, err := syncSOAPExamplesTx(tx, projectID, examplesByMethod)
+	if err != nil {
+		return 0, "", 0, fmt.Errorf("failed to sync soap examples: %w", err)
 	}
 
 	if _, err := tx.Exec("UPDATE proto_projects SET source_type = ?, root_path = '', current_version_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
 		sourceType, versionID, projectID); err != nil {
-		return 0, "", fmt.Errorf("failed to update soap project current version: %w", err)
+		return 0, "", 0, fmt.Errorf("failed to update soap project current version: %w", err)
 	}
 
-	return versionID, versionStr, nil
+	return versionID, versionStr, exampleCount, nil
 }
 
 // ImportProtoProject handles decoding, saving to DB, and parsing a proto project in memory
@@ -1499,7 +1586,7 @@ func (a *App) ImportSOAPProject(projectName string, fileName string, fileDataB64
 	if err != nil {
 		return nil, err
 	}
-	methods := convertSOAPOpsToRPCMethods(ops)
+	methods, examplesByMethod := convertSOAPOpsToRPCMethods(ops)
 
 	tx, err := a.sqlDB.Begin()
 	if err != nil {
@@ -1517,7 +1604,7 @@ func (a *App) ImportSOAPProject(projectName string, fileName string, fileDataB64
 		return nil, err
 	}
 
-	versionID, verStr, err := saveNewSOAPVersionTx(tx, projectID, version, sourceType, filepath.Base(fileName), data, files, methods)
+	versionID, verStr, exampleCount, err := saveNewSOAPVersionTx(tx, projectID, version, sourceType, filepath.Base(fileName), data, files, methods, examplesByMethod)
 	if err != nil {
 		return nil, err
 	}
@@ -1526,8 +1613,8 @@ func (a *App) ImportSOAPProject(projectName string, fileName string, fileDataB64
 		return nil, err
 	}
 
-	fmt.Printf("[INFO] Imported soap project id=%d name=%q source=%s version=%q (id=%d) methods=%d\n",
-		projectID, projectName, sourceType, verStr, versionID, len(methods))
+	fmt.Printf("[INFO] Imported soap project id=%d name=%q source=%s version=%q (id=%d) methods=%d examples=%d\n",
+		projectID, projectName, sourceType, verStr, versionID, len(methods), exampleCount)
 
 	return db.GetProject(a.sqlDB, projectID)
 }
@@ -1562,7 +1649,7 @@ func (a *App) UpdateSOAPProject(projectID int64, fileName string, fileDataB64 st
 	if err != nil {
 		return nil, err
 	}
-	methods := convertSOAPOpsToRPCMethods(ops)
+	methods, examplesByMethod := convertSOAPOpsToRPCMethods(ops)
 
 	tx, err := a.sqlDB.Begin()
 	if err != nil {
@@ -1570,7 +1657,7 @@ func (a *App) UpdateSOAPProject(projectID int64, fileName string, fileDataB64 st
 	}
 	defer tx.Rollback()
 
-	versionID, verStr, err := saveNewSOAPVersionTx(tx, projectID, version, sourceType, filepath.Base(fileName), data, files, methods)
+	versionID, verStr, exampleCount, err := saveNewSOAPVersionTx(tx, projectID, version, sourceType, filepath.Base(fileName), data, files, methods, examplesByMethod)
 	if err != nil {
 		return nil, err
 	}
@@ -1579,8 +1666,8 @@ func (a *App) UpdateSOAPProject(projectID int64, fileName string, fileDataB64 st
 		return nil, err
 	}
 
-	fmt.Printf("[INFO] Updated soap project id=%d name=%q source=%s new_version=%q (id=%d) methods=%d\n",
-		projectID, proj.Name, sourceType, verStr, versionID, len(methods))
+	fmt.Printf("[INFO] Updated soap project id=%d name=%q source=%s new_version=%q (id=%d) methods=%d examples=%d\n",
+		projectID, proj.Name, sourceType, verStr, versionID, len(methods), exampleCount)
 
 	return db.GetProject(a.sqlDB, projectID)
 }
@@ -1759,7 +1846,7 @@ func (a *App) ImportProjectFromURL(projectName string, importURL string, project
 		if err != nil {
 			return nil, err
 		}
-		methods := convertSOAPOpsToRPCMethods(ops)
+		methods, examplesByMethod := convertSOAPOpsToRPCMethods(ops)
 
 		tx, err := a.sqlDB.Begin()
 		if err != nil {
@@ -1777,7 +1864,7 @@ func (a *App) ImportProjectFromURL(projectName string, importURL string, project
 			return nil, err
 		}
 
-		versionID, verStr, err := saveNewSOAPVersionTx(tx, projectID, version, sourceType, inferredName, rawData, files, methods)
+		versionID, verStr, exampleCount, err := saveNewSOAPVersionTx(tx, projectID, version, sourceType, inferredName, rawData, files, methods, examplesByMethod)
 		if err != nil {
 			return nil, err
 		}
@@ -1786,8 +1873,8 @@ func (a *App) ImportProjectFromURL(projectName string, importURL string, project
 			return nil, err
 		}
 
-		fmt.Printf("[INFO] Imported soap project from URL id=%d name=%q source=%s version=%q (id=%d) files=%d methods=%d\n",
-			projectID, projectName, sourceType, verStr, versionID, len(files), len(methods))
+		fmt.Printf("[INFO] Imported soap project from URL id=%d name=%q source=%s version=%q (id=%d) files=%d methods=%d examples=%d\n",
+			projectID, projectName, sourceType, verStr, versionID, len(files), len(methods), exampleCount)
 
 		return db.GetProject(a.sqlDB, projectID)
 	}
@@ -1854,7 +1941,7 @@ func (a *App) UpdateProjectFromURL(projectID int64, updateURL string, projectTyp
 		if err != nil {
 			return nil, err
 		}
-		methods := convertSOAPOpsToRPCMethods(ops)
+		methods, examplesByMethod := convertSOAPOpsToRPCMethods(ops)
 
 		tx, err := a.sqlDB.Begin()
 		if err != nil {
@@ -1862,7 +1949,7 @@ func (a *App) UpdateProjectFromURL(projectID int64, updateURL string, projectTyp
 		}
 		defer tx.Rollback()
 
-		versionID, verStr, err := saveNewSOAPVersionTx(tx, projectID, version, sourceType, inferredName, rawData, files, methods)
+		versionID, verStr, exampleCount, err := saveNewSOAPVersionTx(tx, projectID, version, sourceType, inferredName, rawData, files, methods, examplesByMethod)
 		if err != nil {
 			return nil, err
 		}
@@ -1871,8 +1958,8 @@ func (a *App) UpdateProjectFromURL(projectID int64, updateURL string, projectTyp
 			return nil, err
 		}
 
-		fmt.Printf("[INFO] Updated soap project from URL id=%d name=%q source=%s new_version=%q (id=%d) files=%d methods=%d\n",
-			projectID, proj.Name, sourceType, verStr, versionID, len(files), len(methods))
+		fmt.Printf("[INFO] Updated soap project from URL id=%d name=%q source=%s new_version=%q (id=%d) files=%d methods=%d examples=%d\n",
+			projectID, proj.Name, sourceType, verStr, versionID, len(files), len(methods), exampleCount)
 
 		return db.GetProject(a.sqlDB, projectID)
 	}

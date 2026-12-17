@@ -343,6 +343,9 @@ func TestParseSoapUISOAPXML(t *testing.T) {
 	if ops[0].SOAPVersion != VersionSOAP11 || ops[0].EndpointPath != "/soap/user" || ops[0].SOAPAction != "urn:GetUser" {
 		t.Fatalf("unexpected soapui op0: %+v", ops[0])
 	}
+	if len(ops[0].Examples) != 1 || ops[0].Examples[0].Name != "Request 1" || !strings.Contains(ops[0].Examples[0].RequestBody, "<id>1001</id>") {
+		t.Fatalf("expected soapui call extracted as example, got: %+v", ops[0].Examples)
+	}
 	if ops[1].SOAPVersion != VersionSOAP12 || ops[1].EndpointPath != "/soap12/order" || ops[1].SOAPAction != "urn:SubmitOrder" {
 		t.Fatalf("unexpected soapui op1: %+v", ops[1])
 	}
@@ -375,7 +378,22 @@ func TestParseApifoxSOAPJSON(t *testing.T) {
                   "examples": [
                     { "value": "<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\"><soap:Body><do_query/></soap:Body></soap:Envelope>" }
                   ]
-                }
+                },
+                "cases": [
+                  {
+                    "name": "查询余额用例",
+                    "parameters": {
+                      "header": [
+                        { "relatedName": "Content-Type", "value": "text/xml; charset=utf-8", "enable": true, "isDelete": false },
+                        { "name": "X-Custom", "value": "abc", "enable": true, "isDelete": false },
+                        { "name": "X-Disabled", "value": "no", "enable": false, "isDelete": false }
+                      ]
+                    },
+                    "requestBody": {
+                      "data": "<soapenv:Envelope xmlns:soapenv=\"http://schemas.xmlsoap.org/soap/envelope/\"><soapenv:Body><do_query><acct>1001</acct></do_query></soapenv:Body></soapenv:Envelope>"
+                    }
+                  }
+                ]
               }
             }
           ]
@@ -395,6 +413,12 @@ func TestParseApifoxSOAPJSON(t *testing.T) {
 	if ops[0].ServiceName != "billing" || ops[0].EndpointPath != "/infosystem/ws/query" || ops[0].OperationName != "do_query" || ops[0].SOAPAction != "urn:do_query" {
 		t.Fatalf("unexpected apifox op: %+v", ops[0])
 	}
+	if len(ops[0].Examples) != 1 || ops[0].Examples[0].Name != "查询余额用例" {
+		t.Fatalf("expected 1 apifox case example, got: %+v", ops[0].Examples)
+	}
+	if !strings.Contains(ops[0].Examples[0].MetadataJSON, `"X-Custom":"abc"`) || strings.Contains(ops[0].Examples[0].MetadataJSON, "X-Disabled") {
+		t.Fatalf("unexpected example metadata: %s", ops[0].Examples[0].MetadataJSON)
+	}
 }
 
 func TestParseRepoApifoxSOAPSampleIfPresent(t *testing.T) {
@@ -412,5 +436,23 @@ func TestParseRepoApifoxSOAPSampleIfPresent(t *testing.T) {
 	}
 	if len(ops) < 900 {
 		t.Fatalf("expected >= 900 operations from soap.apifox.json, got %d", len(ops))
+	}
+	totalExamples := 0
+	foundTargetExample := false
+	for _, op := range ops {
+		totalExamples += len(op.Examples)
+		if op.ServiceName == "云化" && op.OperationName == "do_adjustBalance" {
+			for _, ex := range op.Examples {
+				if ex.Name == "调整免费资源" && strings.Contains(ex.RequestBody, "do_adjustBalance") {
+					foundTargetExample = true
+				}
+			}
+		}
+	}
+	if totalExamples < 1000 {
+		t.Fatalf("expected >= 1000 examples from soap.apifox.json, got %d", totalExamples)
+	}
+	if !foundTargetExample {
+		t.Fatalf("expected to find case '调整免费资源' under 云化/do_adjustBalance")
 	}
 }

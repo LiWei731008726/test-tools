@@ -364,7 +364,19 @@ type apifoxSOAPBodyExample struct {
 	Value string `json:"value"`
 }
 
+type apifoxSOAPCaseHeader struct {
+	Name        string `json:"name"`
+	RelatedName string `json:"relatedName"`
+	Value       string `json:"value"`
+	Enable      *bool  `json:"enable"`
+	IsDelete    bool   `json:"isDelete"`
+}
+
 type apifoxSOAPCase struct {
+	Name       string `json:"name"`
+	Parameters struct {
+		Header []apifoxSOAPCaseHeader `json:"header"`
+	} `json:"parameters"`
 	RequestBody struct {
 		Data string `json:"data"`
 	} `json:"requestBody"`
@@ -455,6 +467,52 @@ func ParseApifoxSOAPJSON(data []byte) ([]ParsedOperation, error) {
 					contentType = DefaultContentType(soapVer)
 				}
 
+				// 提取 Apifox 接口下的全部测试用例作为预设请求样例
+				var examples []ParsedExample
+				usedExNames := make(map[string]int)
+				for idx, c := range api.Cases {
+					bodyData := strings.TrimSpace(c.RequestBody.Data)
+					if bodyData == "" {
+						continue
+					}
+					exName := strings.TrimSpace(c.Name)
+					if exName == "" {
+						exName = fmt.Sprintf("Case %d", idx+1)
+					}
+					if cnt, exists := usedExNames[exName]; exists {
+						usedExNames[exName] = cnt + 1
+						exName = fmt.Sprintf("%s (%d)", exName, cnt+1)
+					} else {
+						usedExNames[exName] = 1
+					}
+
+					hdrMap := make(map[string]string)
+					for _, h := range c.Parameters.Header {
+						if h.IsDelete || (h.Enable != nil && !*h.Enable) {
+							continue
+						}
+						k := strings.TrimSpace(h.Name)
+						if k == "" {
+							k = strings.TrimSpace(h.RelatedName)
+						}
+						if k != "" {
+							hdrMap[k] = h.Value
+						}
+					}
+					metaJSON := "{}"
+					if len(hdrMap) > 0 {
+						if b, err := json.Marshal(hdrMap); err == nil {
+							metaJSON = string(b)
+						}
+					}
+
+					examples = append(examples, ParsedExample{
+						Name:         exName,
+						RequestBody:  bodyData,
+						MetadataJSON: metaJSON,
+					})
+				}
+
 				ops = append(ops, ParsedOperation{
 					ServiceName:     svcName,
 					EndpointPath:    endpointPath,
@@ -463,6 +521,7 @@ func ParseApifoxSOAPJSON(data []byte) ([]ParsedOperation, error) {
 					SOAPAction:      soapAction,
 					RequestTemplate: tmpl,
 					ContentType:     contentType,
+					Examples:        examples,
 				})
 			}
 
@@ -563,9 +622,30 @@ func ParseSoapUISOAPXML(data []byte) ([]ParsedOperation, error) {
 		for _, op := range inf.Operations {
 			var tmpl string
 			var callEndpoint string
-			for _, c := range op.Calls {
-				if strings.TrimSpace(c.Request) != "" && tmpl == "" {
-					tmpl = strings.TrimSpace(c.Request)
+			var examples []ParsedExample
+			usedExNames := make(map[string]int)
+
+			for idx, c := range op.Calls {
+				callReq := strings.TrimSpace(c.Request)
+				if callReq != "" {
+					if tmpl == "" {
+						tmpl = callReq
+					}
+					exName := strings.TrimSpace(c.Name)
+					if exName == "" {
+						exName = fmt.Sprintf("Request %d", idx+1)
+					}
+					if cnt, exists := usedExNames[exName]; exists {
+						usedExNames[exName] = cnt + 1
+						exName = fmt.Sprintf("%s (%d)", exName, cnt+1)
+					} else {
+						usedExNames[exName] = 1
+					}
+					examples = append(examples, ParsedExample{
+						Name:         exName,
+						RequestBody:  callReq,
+						MetadataJSON: "{}",
+					})
 				}
 				if strings.TrimSpace(c.Endpoint) != "" && callEndpoint == "" {
 					callEndpoint = strings.TrimSpace(c.Endpoint)
@@ -606,6 +686,7 @@ func ParseSoapUISOAPXML(data []byte) ([]ParsedOperation, error) {
 				SOAPAction:      strings.TrimSpace(op.Action),
 				RequestTemplate: tmpl,
 				ContentType:     DefaultContentType(soapVer),
+				Examples:        examples,
 			})
 		}
 	}
