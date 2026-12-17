@@ -244,7 +244,7 @@ func (m *WorkbenchModel) renderEnvModal() {
 								ui.Text(eCopy.Name).FontSize(12).Bold().Ellipsis()
 								ui.Text(fmt.Sprintf("%s:%d", eCopy.Host, eCopy.Port)).FontSize(11).Muted().Ellipsis()
 							})
-							if ui.Button("删").DangerOutline().XSmall().Clicked() {
+							if quietDeleteButton("删").Clicked() {
 								ui.After(func() {
 									m.confirmOpen = true
 									m.confirmTitle = "删除环境"
@@ -332,7 +332,7 @@ func (m *WorkbenchModel) renderEnvModal() {
 					ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
 						ui.TextField(&m.envFormMetadata[idx].Key, "环境Key", "Key").Grow(1)
 						ui.TextField(&m.envFormMetadata[idx].Value, "环境Value", "Value").Grow(1)
-						if ui.Button("删").DangerOutline().XSmall().Clicked() {
+						if quietDeleteButton("删").Clicked() {
 							ui.After(func() {
 								m.envFormMetadata = append(m.envFormMetadata[:idx], m.envFormMetadata[idx+1:]...)
 							})
@@ -514,7 +514,7 @@ func (m *WorkbenchModel) renderVersionsModal() {
 							m.exportVersionZip(vCopy)
 						}
 						if !vCopy.IsCurrent {
-							if ui.Button("删").DangerOutline().XSmall().Clicked() {
+							if quietDeleteButton("删").Clicked() {
 								ui.After(func() {
 									m.confirmOpen = true
 									m.confirmTitle = "删除历史版本"

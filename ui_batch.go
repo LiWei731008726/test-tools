@@ -214,11 +214,11 @@ func (m *WorkbenchModel) renderBatchResultPanel() {
 						PadX(8).
 						PadY(5).
 						Gap(8).
-						Radius(4).
+						Radius(5).
 						Items(ui.Center).
 						Hover(ui.Look{}.Background(theme.Hover))
 					if isSel {
-						row = row.Background(theme.Primary.WithAlpha(0.18))
+						row = row.Background(theme.Primary.WithAlpha(0.14))
 					}
 					preview := itCopy.ErrorMessage
 					if preview == "" {
@@ -228,6 +228,9 @@ func (m *WorkbenchModel) renderBatchResultPanel() {
 						preview = "(empty)"
 					}
 					if row.Hit(ui.ID(), fmt.Sprintf("请求 #%d", itCopy.Index)).Children(func() {
+						if isSel {
+							ui.Column().Width(3).Height(16).Radius(2).Background(theme.Primary)
+						}
 						ui.Text(fmt.Sprintf("#%d", itCopy.Index)).FontSize(12).Bold().Width(40)
 						statusBadge(itCopy.Status)
 						ui.Text(preview).FontSize(12).Muted().Ellipsis().Grow(1)
@@ -239,8 +242,8 @@ func (m *WorkbenchModel) renderBatchResultPanel() {
 			})
 
 			if activeItem != nil {
-				ui.Splitter(&m.batchListSplit).Mins(100, 120).SplitterThickness(2).Label("调整批量明细与详情高度")
-				ui.Column().Grow(1).FillWidth().Pad(8).Gap(6).Background(theme.CardElevated).Border(1, theme.Border).Radius(6).Children(func() {
+				ui.Splitter(&m.batchListSplit).Mins(100, 120).SplitterThickness(1).Label("调整批量明细与详情高度")
+				ui.Column().Grow(1).FillWidth().Pad(8).Gap(6).Background(theme.CardElevated).Border(1, theme.Border).Radius(8).Children(func() {
 					ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
 						ui.Text(fmt.Sprintf("请求 #%d", activeItem.Index)).FontSize(12).Bold()
 						statusBadge(activeItem.Status)
@@ -258,10 +261,23 @@ func (m *WorkbenchModel) renderBatchResultPanel() {
 						}
 					})
 					detailText := activeItem.ResponseJSON
+					if pretty, pErr := formatJSONPretty(detailText); pErr == nil {
+						detailText = pretty
+					}
 					if activeItem.ErrorMessage != "" {
 						detailText = "ERROR: " + activeItem.ErrorMessage + "\n\n" + detailText
 					}
-					ui.TextArea(&detailText, "单条结果详情", "").Mono().ReadOnly(true).Grow(1).FillWidth()
+					projType := ""
+					if proj := m.selectedProject(); proj != nil {
+						projType = proj.ProjectType
+					}
+					detailLang := detectCodeLanguage(projType, activeItem.ResponseJSON)
+					if m.batchDetailEditor != nil {
+						m.batchDetailEditor.SyncReadOnly(detailText)
+						m.batchDetailEditor.Render("单条结果详情", detailLang, "", m.codeWrap, theme.Primary).Grow(1).FillWidth()
+					} else {
+						ui.TextArea(&detailText, "单条结果详情", "").Mono().ReadOnly(true).Grow(1).FillWidth()
+					}
 				})
 			}
 		})

@@ -53,7 +53,7 @@ func (m *WorkbenchModel) renderLeftSidebar() {
 				if ui.Button("导出").Ghost().XSmall().Tooltip("导出当前项目 ZIP").Clicked() {
 					m.exportProjectZip()
 				}
-				if ui.Button("删除").DangerOutline().XSmall().Tooltip("删除当前项目").Clicked() {
+				if quietDeleteButton("删除").Tooltip("删除当前项目").Clicked() {
 					targetProj := *proj
 					m.confirmOpen = true
 					m.confirmTitle = "删除项目"
@@ -78,7 +78,8 @@ func (m *WorkbenchModel) renderLeftSidebar() {
 		// 2. 项目版本快速切换行
 		if proj != nil {
 			ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
-				ui.Text("版本").FontSize(12).Muted()
+				protocolBadge(proj.ProjectType)
+				ui.Text("版本").FontSize(11).Muted()
 				if len(m.projectVersions) > 0 {
 					verIDs := make([]int64, len(m.projectVersions))
 					for i, v := range m.projectVersions {
@@ -265,18 +266,23 @@ func (m *WorkbenchModel) renderMethodTree(proj *db.ProtoProject) {
 				ui.KeyInt(int(methodCopy.ID))
 				rowLook := ui.Row().
 					FillWidth().
-					PadLeft(26).
 					PadRight(6).
 					PadY(5).
 					Gap(6).
-					Radius(4).
+					Radius(6).
 					Items(ui.Center).
 					Hover(ui.Look{}.Background(theme.Hover))
 				if isActive {
-					rowLook = rowLook.Background(theme.Primary.WithAlpha(0.18))
+					rowLook = rowLook.Background(theme.Primary.WithAlpha(0.14))
 				}
 
 				mRow := rowLook.Hit(ui.ID(), methodCopy.MethodName).Children(func() {
+					if isActive {
+						ui.Column().Width(3).Height(16).Radius(2).Background(theme.Primary)
+						ui.Row().Width(17)
+					} else {
+						ui.Row().Width(26)
+					}
 					switch proj.ProjectType {
 					case "restful":
 						verb, path := splitRestMethodName(methodCopy.MethodName)
@@ -290,7 +296,10 @@ func (m *WorkbenchModel) renderMethodTree(proj *db.ProtoProject) {
 						httpMethodBadge(ver)
 						ui.Text(methodCopy.MethodName).FontSize(12).Ellipsis().Grow(1)
 					default:
-						ui.Text(methodCopy.MethodName).FontSize(12).Ellipsis().Grow(1)
+						txt := ui.Text(methodCopy.MethodName).FontSize(12).Ellipsis().Grow(1)
+						if isActive {
+							txt.Bold().Color(theme.Foreground)
+						}
 					}
 				})
 				if mRow.Clicked() {
@@ -307,19 +316,29 @@ func (m *WorkbenchModel) renderMethodTree(proj *db.ProtoProject) {
 					ui.KeyInt(int(exCopy.ID))
 					exRow := ui.Row().
 						FillWidth().
-						PadLeft(38).
 						PadRight(6).
-						PadY(3).
+						PadY(4).
 						Gap(6).
-						Radius(4).
+						Radius(5).
 						Items(ui.Center).
 						Hover(ui.Look{}.Background(theme.Hover))
 					if isExActive {
-						exRow = exRow.Background(theme.Success.WithAlpha(0.16))
+						exRow = exRow.Background(theme.Primary.WithAlpha(0.12))
 					}
 					clicked := exRow.Hit(ui.ID(), "样例 "+exCopy.Name).Children(func() {
-						ui.Text("•").FontSize(11).Color(theme.Success)
-						ui.Text(exCopy.Name).FontSize(11).Muted().Ellipsis().Grow(1)
+						if isExActive {
+							ui.Column().Width(3).Height(14).Radius(2).Background(theme.Primary)
+							ui.Row().Width(29)
+						} else {
+							ui.Row().Width(38)
+						}
+						ui.Text("•").FontSize(11).Color(theme.Primary)
+						exTxt := ui.Text(exCopy.Name).FontSize(11).Ellipsis().Grow(1)
+						if isExActive {
+							exTxt.Bold().Color(theme.Foreground)
+						} else {
+							exTxt.Muted()
+						}
 						if exCopy.BatchResultJSON != "" {
 							badgeChip("批量", theme.Warning.WithAlpha(0.18), theme.Warning)
 						}
@@ -359,12 +378,15 @@ func (m *WorkbenchModel) renderProjectExamplesList() {
 			Gap(6).
 			Radius(6).
 			Items(ui.Center).
-			Border(1, theme.Border).
+			Background(theme.CardElevated).
 			Hover(ui.Look{}.Background(theme.Hover))
 		if isExActive {
-			card = card.Background(theme.Success.WithAlpha(0.15))
+			card = card.Background(theme.Primary.WithAlpha(0.14))
 		}
 		rowHit := card.Hit(ui.ID(), "样例卡片 "+exCopy.Name).Children(func() {
+			if isExActive {
+				ui.Column().Width(3).Height(26).Radius(2).Background(theme.Primary)
+			}
 			ui.Column().Grow(1).Gap(2).Children(func() {
 				ui.Row().Gap(6).Items(ui.Center).Children(func() {
 					ui.Text(exCopy.Name).FontSize(12).Bold().Ellipsis()
@@ -374,7 +396,7 @@ func (m *WorkbenchModel) renderProjectExamplesList() {
 				})
 				ui.Text(methodDesc).FontSize(11).Muted().Ellipsis()
 			})
-			if ui.Button("删").DangerOutline().XSmall().Clicked() {
+			if quietDeleteButton("删").Clicked() {
 				ui.After(func() {
 					m.confirmDeleteExample(exCopy)
 				})

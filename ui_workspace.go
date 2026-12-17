@@ -37,7 +37,7 @@ func (m *WorkbenchModel) renderWorkspace() {
 			ui.Column().WidthPercent(ratio * 100).FillHeight().Children(func() {
 				m.renderRequestPanel(proj, method)
 			})
-			ui.Splitter(&m.centerSplit).Mins(280, 280).SplitterThickness(2).Label("调整请求与响应面板比例")
+			ui.Splitter(&m.centerSplit).Mins(280, 280).SplitterThickness(1).Label("调整请求与响应面板比例")
 			ui.Column().Grow(1).FillHeight().Children(func() {
 				m.renderResponsePanel(proj)
 			})
@@ -67,101 +67,104 @@ func (m *WorkbenchModel) renderWorkspaceHeader(proj *db.ProtoProject, method *db
 		fullPath = method.PackageName + "." + method.ServiceName + "/" + method.MethodName
 	}
 
-	ui.Row().
-		FillWidth().
-		Pad(12).
-		Gap(10).
-		Items(ui.Center).
-		Background(theme.Card).
-		Border(1, theme.Border).
-		Children(func() {
-			ui.Column().Grow(1).Gap(4).Children(func() {
-				// 路径、目标环境与当前样例胶囊
-				ui.Row().Gap(8).Items(ui.Center).Children(func() {
-					svcLabel := method.PackageName + "." + method.ServiceName
-					if isHTTP {
-						svcLabel = method.ServiceName
-					}
-					if ui.Button(svcLabel).Ghost().XSmall().Tooltip("点击复制完整接口路径: " + fullPath).Clicked() {
-						m.copyText(fullPath, "接口路径")
-					}
-					if env != nil {
-						envText := targetURL
-						if env.TLSEnabled {
-							envText = "[TLS] " + envText
+	ui.Column().FillWidth().Children(func() {
+		ui.Row().
+			FillWidth().
+			PadX(14).
+			PadY(10).
+			Gap(10).
+			Items(ui.Center).
+			Background(theme.Card).
+			Children(func() {
+				ui.Column().Grow(1).Gap(4).Children(func() {
+					// 路径、目标环境与当前样例胶囊
+					ui.Row().Gap(8).Items(ui.Center).Children(func() {
+						svcLabel := method.PackageName + "." + method.ServiceName
+						if isHTTP {
+							svcLabel = method.ServiceName
 						}
-						if ui.Button(envText).Outline().XSmall().Tooltip("点击配置环境").Clicked() {
-							m.openEnvModal(env)
+						if ui.Button(svcLabel).Ghost().XSmall().Tooltip("点击复制完整接口路径: " + fullPath).Clicked() {
+							m.copyText(fullPath, "接口路径")
 						}
-					}
-					if ex := m.selectedExample(); ex != nil {
-						exText := "样例: " + ex.Name
-						if m.isExampleDirty() {
-							exText += " *"
+						if env != nil {
+							envText := targetURL
+							if env.TLSEnabled {
+								envText = "[TLS] " + envText
+							}
+							if ui.Button(envText).Outline().XSmall().Tooltip("点击配置环境").Clicked() {
+								m.openEnvModal(env)
+							}
 						}
-						badgeChip(exText, theme.Info.WithAlpha(0.16), theme.Info)
-						if ui.Button("脱离").Ghost().XSmall().Clicked() {
-							m.selectedExampleID = 0
+						if ex := m.selectedExample(); ex != nil {
+							exText := "样例: " + ex.Name
+							if m.isExampleDirty() {
+								exText += " *"
+							}
+							badgeChip(exText, theme.Info.WithAlpha(0.16), theme.Info)
+							if ui.Button("脱离").Ghost().XSmall().Clicked() {
+								m.selectedExampleID = 0
+							}
 						}
-					}
+					})
+
+					// 接口主名称与类型徽章
+					ui.Row().Gap(8).Items(ui.Center).Children(func() {
+						switch proj.ProjectType {
+						case "restful":
+							verb, path := splitRestMethodName(method.MethodName)
+							httpMethodBadge(verb)
+							ui.Text(path).FontSize(16).Bold().Ellipsis()
+						case "soap":
+							verLabel := "SOAP 1.1"
+							if m.soapVersion == "soap12" {
+								verLabel = "SOAP 1.2"
+							}
+							httpMethodBadge(verLabel)
+							ui.Text(method.MethodName).FontSize(16).Bold().Ellipsis()
+						default:
+							ui.Text(method.MethodName).FontSize(16).Bold().Ellipsis()
+							streamLabel := "Unary"
+							if method.ClientStreaming && method.ServerStreaming {
+								streamLabel = "Bidi Stream"
+							} else if method.ClientStreaming {
+								streamLabel = "Client Stream"
+							} else if method.ServerStreaming {
+								streamLabel = "Server Stream"
+							}
+							badgeChip(streamLabel, theme.Muted, theme.MutedForeground)
+						}
+					})
 				})
 
-				// 接口主名称与类型徽章
-				ui.Row().Gap(8).Items(ui.Center).Children(func() {
-					switch proj.ProjectType {
-					case "restful":
-						verb, path := splitRestMethodName(method.MethodName)
-						httpMethodBadge(verb)
-						ui.Text(path).FontSize(15).Bold().Ellipsis()
-					case "soap":
-						verLabel := "SOAP 1.1"
-						if m.soapVersion == "soap12" {
-							verLabel = "SOAP 1.2"
-						}
-						httpMethodBadge(verLabel)
-						ui.Text(method.MethodName).FontSize(15).Bold().Ellipsis()
-					default:
-						ui.Text(method.MethodName).FontSize(15).Bold().Ellipsis()
-						streamLabel := "Unary"
-						if method.ClientStreaming && method.ServerStreaming {
-							streamLabel = "Bidi Stream"
-						} else if method.ClientStreaming {
-							streamLabel = "Client Stream"
-						} else if method.ServerStreaming {
-							streamLabel = "Server Stream"
-						}
-						badgeChip(streamLabel, theme.Muted, theme.MutedForeground)
-					}
-				})
-			})
-
-			// 右侧操作按钮
-			saveLabel := "保存样例"
-			if m.isExampleDirty() {
-				saveLabel = "更新样例"
-			}
-			if ui.Button(saveLabel).Outline().Small().Clicked() {
-				m.openSaveExampleModal()
-			}
-
-			sendBtn := ui.Button("发送请求").Primary().Small().Loading(m.reqLoading).Disabled(m.reqLoading || m.batchRunning)
-			if sendBtn.Clicked() {
-				m.invokeCurrent()
-			}
-
-			batchLabel := "批量请求"
-			if m.batchRunning && m.batchProgress != nil {
-				batchLabel = fmt.Sprintf("批量 %d/%d", m.batchProgress.CompletedCount, m.batchProgress.TotalRequests)
-			}
-			if ui.Button(batchLabel).Secondary().Small().Disabled(m.reqLoading).Clicked() {
-				if m.batchRunning {
-					m.activeRespTab = "batch"
-				} else {
-					m.batchModalError = ""
-					m.showBatchModal = true
+				// 右侧操作按钮
+				saveLabel := "保存样例"
+				if m.isExampleDirty() {
+					saveLabel = "更新样例"
 				}
-			}
-		})
+				if ui.Button(saveLabel).Outline().Small().Clicked() {
+					m.openSaveExampleModal()
+				}
+
+				sendBtn := ui.Button("发送请求").Primary().Small().Loading(m.reqLoading).Disabled(m.reqLoading || m.batchRunning)
+				if sendBtn.Clicked() {
+					m.invokeCurrent()
+				}
+
+				batchLabel := "批量请求"
+				if m.batchRunning && m.batchProgress != nil {
+					batchLabel = fmt.Sprintf("批量 %d/%d", m.batchProgress.CompletedCount, m.batchProgress.TotalRequests)
+				}
+				if ui.Button(batchLabel).Secondary().Small().Disabled(m.reqLoading).Clicked() {
+					if m.batchRunning {
+						m.activeRespTab = "batch"
+					} else {
+						m.batchModalError = ""
+						m.showBatchModal = true
+					}
+				}
+			})
+		hairlineH()
+	})
 }
 
 func (m *WorkbenchModel) renderRequestPanel(proj *db.ProtoProject, method *db.RPCMethod) {
@@ -176,10 +179,10 @@ func (m *WorkbenchModel) renderRequestPanel(proj *db.ProtoProject, method *db.RP
 		headerTitle = "Headers"
 	}
 
-	ui.Column().Fill().Background(theme.Background).Border(1, theme.Border).Children(func() {
+	ui.Column().Fill().Background(theme.Background).Children(func() {
 		// 标签栏
 		reqTabs := []string{"request", "metadata", "examples"}
-		ui.Row().FillWidth().PadX(10).PadY(6).Background(theme.Card).Border(1, theme.Border).Children(func() {
+		ui.Row().FillWidth().PadX(10).PadY(6).Background(theme.Card).Children(func() {
 			ui.Tabs(&m.activeReqTab, reqTabs, func(tab string) string {
 				switch tab {
 				case "metadata":
@@ -191,6 +194,7 @@ func (m *WorkbenchModel) renderRequestPanel(proj *db.ProtoProject, method *db.RP
 				}
 			}).Line()
 		})
+		hairlineH()
 
 		switch m.activeReqTab {
 		case "request":
@@ -206,8 +210,14 @@ func (m *WorkbenchModel) renderRequestPanel(proj *db.ProtoProject, method *db.RP
 func (m *WorkbenchModel) renderRequestBodyTab(proj *db.ProtoProject, method *db.RPCMethod) {
 	theme := ui.PageTheme()
 
+	// 预先同步编辑器内容，保证工具栏 JSON 状态校验与操作读取到最新文本
+	if m.reqCodeEditor != nil && (proj.ProjectType != "restful" || m.restPayloadType == "json") {
+		m.reqCodeEditor.SyncTwoWay(&m.requestBody)
+	}
+	lang := detectCodeLanguage(proj.ProjectType, m.requestBody)
+
 	// 次级工具栏
-	ui.Row().FillWidth().PadX(10).PadY(6).Gap(6).Items(ui.Center).Background(theme.CardElevated).Border(1, theme.Border).Children(func() {
+	ui.Row().FillWidth().PadX(10).PadY(6).Gap(6).Items(ui.Center).Background(theme.CardElevated).Children(func() {
 		if proj.ProjectType == "restful" {
 			types := []string{"json", "form-data", "file"}
 			if ui.Select(&m.restPayloadType, types, func(t string) string {
@@ -242,14 +252,32 @@ func (m *WorkbenchModel) renderRequestBodyTab(proj *db.ProtoProject, method *db.
 		}
 
 		if proj.ProjectType != "restful" || m.restPayloadType == "json" {
+			tokColor := varTokenColor(m.darkTheme)
 			for _, tok := range []string{"{{uuid}}", "{{seq}}", "{{timestamp}}"} {
 				tokCopy := tok
 				ui.Key("var:" + tokCopy)
-				if ui.Button(tokCopy).Ghost().XSmall().Clicked() {
+				if ui.Button(tokCopy).Ghost().XSmall().Color(tokColor).Clicked() {
 					m.insertTemplateVar(tokCopy)
 				}
 			}
 			ui.Spacer()
+			if lang == "json" && strings.TrimSpace(m.requestBody) != "" {
+				if ok, errMsg := validateJSONPayload(m.requestBody); ok {
+					badgeChip("JSON", theme.Success.WithAlpha(0.14), theme.Success)
+				} else {
+					badgeChip("语法错误", theme.Danger.WithAlpha(0.16), theme.Danger).Tooltip(errMsg)
+				}
+			}
+			wrapBtn := ui.Button("换行").XSmall()
+			if m.codeWrap {
+				wrapBtn = wrapBtn.Secondary()
+			} else {
+				wrapBtn = wrapBtn.Ghost()
+			}
+			if wrapBtn.Tooltip("切换代码编辑器自动换行").Clicked() {
+				m.codeWrap = !m.codeWrap
+				m.savePreferences()
+			}
 			if ui.Button("重置").Ghost().XSmall().Clicked() {
 				if tpl, err := m.app.GenerateRequestTemplate(method.ID); err == nil {
 					if proj.ProjectType == "soap" {
@@ -266,10 +294,12 @@ func (m *WorkbenchModel) renderRequestBodyTab(proj *db.ProtoProject, method *db.
 				m.formatCurrentRequest()
 			}
 			if ui.Button("复制").Ghost().XSmall().Clicked() {
+				m.syncRequestFromEditor()
 				m.copyText(m.requestBody, "请求体")
 			}
 		}
 	})
+	hairlineH()
 
 	// 编辑区
 	if proj.ProjectType == "restful" && m.restPayloadType != "json" {
@@ -299,7 +329,7 @@ func (m *WorkbenchModel) renderRequestBodyTab(proj *db.ProtoProject, method *db.
 						}
 						return "文本"
 					}).Width(78).XSmall()
-					if ui.Button("删").DangerOutline().XSmall().Clicked() {
+					if quietDeleteButton("删").Clicked() {
 						ui.After(func() {
 							m.formItems = append(m.formItems[:idx], m.formItems[idx+1:]...)
 						})
@@ -312,7 +342,12 @@ func (m *WorkbenchModel) renderRequestBodyTab(proj *db.ProtoProject, method *db.
 		})
 	} else {
 		ui.Column().Grow(1).FillWidth().Pad(8).Children(func() {
-			ui.TextArea(&m.requestBody, "请求体", "在此输入 JSON / XML 请求体...").Mono().Grow(1).FillWidth()
+			if m.reqCodeEditor != nil {
+				m.reqCodeEditor.SyncTwoWay(&m.requestBody)
+				m.reqCodeEditor.Render("请求体", lang, "在此输入 JSON / XML 请求体...", m.codeWrap, theme.Primary).Grow(1).FillWidth()
+			} else {
+				ui.TextArea(&m.requestBody, "请求体", "在此输入 JSON / XML 请求体...").Mono().Grow(1).FillWidth()
+			}
 		})
 	}
 }
@@ -333,7 +368,7 @@ func (m *WorkbenchModel) renderMetadataTab(proj *db.ProtoProject, envPairs []Met
 				ui.Checkbox(&m.metadataItems[idx].Enabled, "启用")
 				ui.TextField(&m.metadataItems[idx].Key, "Key", "Key (如 Authorization)").Grow(1)
 				ui.TextField(&m.metadataItems[idx].Value, "Value", "Value").Grow(1)
-				if ui.Button("删").DangerOutline().XSmall().Clicked() {
+				if quietDeleteButton("删").Clicked() {
 					ui.After(func() {
 						m.metadataItems = append(m.metadataItems[:idx], m.metadataItems[idx+1:]...)
 					})
@@ -409,7 +444,7 @@ func (m *WorkbenchModel) renderMethodExamplesTab() {
 					})
 					ui.Text(formatDateTime(exCopy.CreatedAt)).FontSize(11).Muted()
 				})
-				if ui.Button("删除").DangerOutline().XSmall().Clicked() {
+				if quietDeleteButton("删除").Clicked() {
 					ui.After(func() {
 						m.confirmDeleteExample(exCopy)
 					})
@@ -423,9 +458,9 @@ func (m *WorkbenchModel) renderMethodExamplesTab() {
 
 func (m *WorkbenchModel) renderResponsePanel(proj *db.ProtoProject) {
 	theme := ui.PageTheme()
-	ui.Column().Fill().Background(theme.Background).Border(1, theme.Border).Children(func() {
+	ui.Column().Fill().Background(theme.Background).Children(func() {
 		// 顶部标签与单次响应元信息
-		ui.Row().FillWidth().PadX(10).PadY(6).Gap(8).Items(ui.Center).Background(theme.Card).Border(1, theme.Border).Children(func() {
+		ui.Row().FillWidth().PadX(10).PadY(6).Gap(8).Items(ui.Center).Background(theme.Card).Children(func() {
 			respTabs := []string{"single", "batch"}
 			ui.Tabs(&m.activeRespTab, respTabs, func(t string) string {
 				if t == "batch" {
@@ -449,6 +484,16 @@ func (m *WorkbenchModel) renderResponsePanel(proj *db.ProtoProject) {
 				if m.responseStatus != "" {
 					statusBadge(m.responseStatus)
 				}
+				respWrapBtn := ui.Button("换行").XSmall()
+				if m.codeWrap {
+					respWrapBtn = respWrapBtn.Secondary()
+				} else {
+					respWrapBtn = respWrapBtn.Ghost()
+				}
+				if respWrapBtn.Tooltip("切换响应内容自动换行").Clicked() {
+					m.codeWrap = !m.codeWrap
+					m.savePreferences()
+				}
 				if ui.Button("复制").Ghost().XSmall().Clicked() {
 					txt := m.responseBody
 					if txt == "" {
@@ -464,6 +509,7 @@ func (m *WorkbenchModel) renderResponsePanel(proj *db.ProtoProject) {
 				}
 			}
 		})
+		hairlineH()
 
 		if m.activeRespTab == "batch" {
 			m.renderBatchResultPanel()
@@ -511,7 +557,13 @@ func (m *WorkbenchModel) renderResponsePanel(proj *db.ProtoProject) {
 				return
 			}
 			ui.Column().Grow(1).FillWidth().Pad(8).Children(func() {
-				ui.TextArea(&m.responseBody, "响应结果", "").Mono().ReadOnly(true).Grow(1).FillWidth()
+				respLang := detectCodeLanguage(proj.ProjectType, m.responseBody)
+				if m.respCodeEditor != nil {
+					m.respCodeEditor.SyncReadOnly(m.responseBody)
+					m.respCodeEditor.Render("响应结果", respLang, "", m.codeWrap, theme.Primary).Grow(1).FillWidth()
+				} else {
+					ui.TextArea(&m.responseBody, "响应结果", "").Mono().ReadOnly(true).Grow(1).FillWidth()
+				}
 			})
 			return
 		}

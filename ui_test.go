@@ -9,6 +9,7 @@ import (
 	"grpc-workbench/internal/db"
 
 	vivaapp "github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 )
@@ -196,5 +197,75 @@ message HelloReply {
 	clickHitByLabel(t, driver, "历史记录 SayHello")
 	if !strings.Contains(model.requestBody, "restored") || model.responseStatus != "OK" {
 		t.Fatalf("expected history restore to update requestBody and responseStatus")
+	}
+}
+
+func TestVivaWorkbenchSyntaxHighlightAndThemeToggle(t *testing.T) {
+	backend, model, driver := newTestWorkbenchDriver(t)
+
+	_, err := backend.SaveEnvironment(0, "LocalDev", "127.0.0.1", 50051, false, `{}`, 15)
+	if err != nil {
+		t.Fatalf("SaveEnvironment failed: %v", err)
+	}
+	protoContent := `syntax = "proto3";
+package demo.v1;
+service Greeter {
+  rpc SayHello (HelloRequest) returns (HelloReply);
+}
+message HelloRequest {
+  string name = 1;
+  int32 count = 2;
+}
+message HelloReply {
+  string message = 1;
+}`
+	proj, err := backend.ImportProtoProject("DemoHighlight", "greeter.proto", base64.StdEncoding.EncodeToString([]byte(protoContent)), "v1.0.0")
+	if err != nil {
+		t.Fatalf("ImportProtoProject failed: %v", err)
+	}
+
+	model.loadInitialData()
+	model.selectProject(proj.ID)
+	if err := driver.Paint(); err != nil {
+		t.Fatalf("Paint failed: %v", err)
+	}
+
+	clickHitByLabel(t, driver, "SayHello")
+	model.responseStatus = "OK"
+	model.responseBody = "{\n  \"message\": \"hello\",\n  \"ok\": true\n}"
+	if err := driver.Paint(); err != nil {
+		t.Fatalf("Paint after response failed: %v", err)
+	}
+
+	// 验证代码编辑器渲染出了多种语法高亮颜色（Key / String / Brace 等）
+	snap := driver.Snapshot()
+	darkColors := make(map[gfx.Color]bool)
+	for _, txt := range snap.Texts {
+		if strings.Contains(txt.Value, `"name"`) || strings.Contains(txt.Value, `"message"`) {
+			for _, run := range snap.TextRuns(txt) {
+				darkColors[run.Color] = true
+			}
+		}
+	}
+	if len(darkColors) < 3 {
+		t.Fatalf("expected >= 3 distinct syntax highlight colors in codeeditor, got %d", len(darkColors))
+	}
+
+	// 切换主题后验证配色刷新
+	wasDark := model.darkTheme
+	toggleLabel := "浅色"
+	if !wasDark {
+		toggleLabel = "深色"
+	}
+	clickHitByLabel(t, driver, toggleLabel)
+	if model.darkTheme == wasDark {
+		t.Fatalf("expected theme to toggle from dark=%v", wasDark)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatalf("Paint after theme toggle failed: %v", err)
+	}
+	snapLight := driver.Snapshot()
+	if !snapshotHasText(snapLight, "JSON") {
+		t.Fatalf("expected JSON validation badge to appear in toolbar")
 	}
 }

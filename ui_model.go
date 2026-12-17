@@ -27,6 +27,7 @@ type uiPreferences struct {
 	ShowHistory     bool    `json:"show_history"`
 	HistoryPageSize int     `json:"history_page_size"`
 	DarkTheme       bool    `json:"dark_theme"`
+	CodeWrap        *bool   `json:"code_wrap,omitempty"`
 }
 
 // WorkbenchModel 持有 Viva 桌面工作台的全部状态与异步调度逻辑
@@ -69,14 +70,18 @@ type WorkbenchModel struct {
 	projectOverrides map[int64]db.ProjectEnvConfig
 
 	// 请求与响应工作区状态
-	activeReqTab    string // "request" | "metadata" | "examples"
-	activeRespTab   string // "single" | "batch"
-	requestBody     string
-	restPayloadType string // "json" | "form-data" | "file"
-	formItems       []RestFormItem
-	soapVersion     string // "soap11" | "soap12"
-	soapAction      string
-	metadataItems   []MetadataItem
+	activeReqTab      string // "request" | "metadata" | "examples"
+	activeRespTab     string // "single" | "batch"
+	requestBody       string
+	restPayloadType   string // "json" | "form-data" | "file"
+	formItems         []RestFormItem
+	soapVersion       string // "soap11" | "soap12"
+	soapAction        string
+	metadataItems     []MetadataItem
+	codeWrap          bool
+	reqCodeEditor     *SyntaxCodeEditor
+	respCodeEditor    *SyntaxCodeEditor
+	batchDetailEditor *SyntaxCodeEditor
 
 	// 单次调用结果
 	reqLoading      bool
@@ -211,7 +216,12 @@ func NewWorkbenchModel(backend *App, delivery *vivaapp.Delivery, invalidator *vi
 		importSourceType:  "file",
 		updateSourceType:  "file",
 		saveExampleMode:   "new",
+		codeWrap:          prefs.CodeWrap == nil || *prefs.CodeWrap,
 	}
+	isDarkFn := func() bool { return m.darkTheme }
+	m.reqCodeEditor = newSyntaxCodeEditor(m.requestBody, false, isDarkFn)
+	m.respCodeEditor = newSyntaxCodeEditor("", true, isDarkFn)
+	m.batchDetailEditor = newSyntaxCodeEditor("", true, isDarkFn)
 	if m.app != nil {
 		m.app.onBatchProgress = func(ev BatchProgressEvent) {
 			m.post(func() {
@@ -269,6 +279,7 @@ func (m *WorkbenchModel) savePreferences() {
 	if m.prefsPath == "" {
 		return
 	}
+	wrap := m.codeWrap
 	prefs := uiPreferences{
 		LeftWidth:       m.leftSplit.Pos,
 		RightRatio:      m.rightSplit.Ratio,
@@ -277,6 +288,7 @@ func (m *WorkbenchModel) savePreferences() {
 		ShowHistory:     m.showHistory,
 		HistoryPageSize: m.historyPageSize,
 		DarkTheme:       m.darkTheme,
+		CodeWrap:        &wrap,
 	}
 	data, err := json.MarshalIndent(prefs, "", "  ")
 	if err == nil {
@@ -561,8 +573,16 @@ func (m *WorkbenchModel) loadExample(ex db.RequestExample) {
 	}
 }
 
+// syncRequestFromEditor 确保将代码编辑器里的最新编辑同步回 requestBody
+func (m *WorkbenchModel) syncRequestFromEditor() {
+	if m.reqCodeEditor != nil {
+		m.reqCodeEditor.PullInto(&m.requestBody)
+	}
+}
+
 // isExampleDirty 检查当前请求是否相对已加载样例存在未保存修改
 func (m *WorkbenchModel) isExampleDirty() bool {
+	m.syncRequestFromEditor()
 	ex := m.selectedExample()
 	if ex == nil {
 		return false
@@ -581,6 +601,7 @@ func (m *WorkbenchModel) invokeCurrent() {
 	if m.reqLoading || m.batchRunning {
 		return
 	}
+	m.syncRequestFromEditor()
 	method := m.selectedMethod()
 	env := m.selectedEnv()
 	proj := m.selectedProject()
@@ -650,6 +671,7 @@ func (m *WorkbenchModel) invokeCurrent() {
 
 // startBatchInvoke 校验并启动批量并发请求
 func (m *WorkbenchModel) startBatchInvoke() {
+	m.syncRequestFromEditor()
 	total, err := strconv.Atoi(strings.TrimSpace(m.batchTotalInput))
 	if err != nil || total < 1 || total > 1000 {
 		m.batchModalError = "总请求数必须在 1 到 1000 之间"
@@ -802,6 +824,7 @@ func (m *WorkbenchModel) restoreHistory(h db.CallHistory) {
 
 // formatCurrentRequest 格式化当前请求体（JSON 或 XML）
 func (m *WorkbenchModel) formatCurrentRequest() {
+	m.syncRequestFromEditor()
 	proj := m.selectedProject()
 	if proj != nil && proj.ProjectType == "soap" {
 		out, err := formatXMLPretty(m.requestBody)
@@ -834,8 +857,13 @@ func (m *WorkbenchModel) copyText(text, label string) {
 	m.showToast(ui.ToastSuccess, "已复制"+label)
 }
 
-// insertTemplateVar 将动态模板变量追加到当前请求体中
+// insertTemplateVar 将动态模板变量插入到当前请求体光标处（或末尾）
 func (m *WorkbenchModel) insertTemplateVar(token string) {
+	if m.reqCodeEditor != nil {
+		m.syncRequestFromEditor()
+		m.requestBody = m.reqCodeEditor.InsertAtCaret(token)
+		return
+	}
 	if strings.TrimSpace(m.requestBody) == "" {
 		m.requestBody = token
 		return
@@ -1091,6 +1119,7 @@ func (m *WorkbenchModel) openSaveExampleModal() {
 
 // submitSaveExample 保存或覆盖预设样例
 func (m *WorkbenchModel) submitSaveExample() {
+	m.syncRequestFromEditor()
 	method := m.selectedMethod()
 	if method == nil {
 		return

@@ -45,7 +45,7 @@ func (m *WorkbenchModel) renderHistoryDrawer() {
 		ui.Row().FillWidth().Items(ui.Center).Gap(6).Children(func() {
 			ui.Text(fmt.Sprintf("调用历史 (%d)", totalCount)).FontSize(13).Bold().Grow(1)
 			if len(m.history) > 0 {
-				if ui.Button("清空").DangerOutline().XSmall().Clicked() {
+				if quietDeleteButton("清空").Clicked() {
 					m.confirmOpen = true
 					m.confirmTitle = "清空历史记录"
 					m.confirmMessage = "确定要清空全部调用历史记录吗？此操作不可恢复。"
@@ -112,45 +112,50 @@ func (m *WorkbenchModel) renderHistoryDrawer() {
 				hCopy := h
 				isActive := m.activeHistoryID == hCopy.ID
 				ui.KeyInt(int(hCopy.ID))
-				card := ui.Column().
+				card := ui.Row().
 					FillWidth().
 					Pad(8).
-					Gap(4).
-					Radius(6).
+					Gap(8).
+					Radius(8).
 					Background(theme.CardElevated).
 					Border(1, theme.Border).
 					Hover(ui.Look{}.Background(theme.Hover))
 				if isActive {
-					card = card.Border(1, theme.Primary)
+					card = card.Background(theme.Primary.WithAlpha(0.10)).Border(1, theme.Primary)
 				}
 				clicked := card.Hit(ui.ID(), "历史记录 "+hCopy.MethodName).Children(func() {
-					ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
-						if hCopy.IsBatch {
-							badgeChip("批量", theme.Warning.WithAlpha(0.18), theme.Warning)
-						}
-						ui.Text(hCopy.MethodName).FontSize(12).Bold().Ellipsis().Grow(1)
-						statusBadge(hCopy.GRPCStatus)
-					})
-					svcLine := hCopy.ServiceName
-					if hCopy.ProjectName != "" {
-						svcLine = hCopy.ProjectName + " · " + svcLine
+					if isActive {
+						ui.Column().Width(3).FillHeight().Radius(2).Background(theme.Primary)
 					}
-					ui.Text(svcLine).FontSize(11).Muted().Ellipsis()
-					if hCopy.IsBatch && hCopy.BatchSummary != "" {
-						ui.Text(hCopy.BatchSummary).FontSize(11).Color(theme.Warning).Ellipsis()
-					}
-					ui.Row().FillWidth().Items(ui.Center).Children(func() {
-						envName := hCopy.EnvironmentName
-						if envName == "" {
-							envName = "未知环境"
+					ui.Column().Grow(1).Gap(4).Children(func() {
+						ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
+							if hCopy.IsBatch {
+								badgeChip("批量", theme.Warning.WithAlpha(0.18), theme.Warning)
+							}
+							ui.Text(hCopy.MethodName).FontSize(12).Bold().Ellipsis().Grow(1)
+							statusBadge(hCopy.GRPCStatus)
+						})
+						svcLine := hCopy.ServiceName
+						if hCopy.ProjectName != "" {
+							svcLine = hCopy.ProjectName + " · " + svcLine
 						}
-						ui.Text(envName).FontSize(11).Muted().Ellipsis().Grow(1)
-						rel := formatRelativeTime(hCopy.CreatedAt)
-						metaText := fmt.Sprintf("%dms", hCopy.ElapsedMS)
-						if rel != "" {
-							metaText = rel + " · " + metaText
+						ui.Text(svcLine).FontSize(11).Muted().Ellipsis()
+						if hCopy.IsBatch && hCopy.BatchSummary != "" {
+							ui.Text(hCopy.BatchSummary).FontSize(11).Color(theme.Warning).Ellipsis()
 						}
-						ui.Text(metaText).FontSize(11).Muted()
+						ui.Row().FillWidth().Items(ui.Center).Children(func() {
+							envName := hCopy.EnvironmentName
+							if envName == "" {
+								envName = "未知环境"
+							}
+							ui.Text(envName).FontSize(11).Muted().Ellipsis().Grow(1)
+							rel := formatRelativeTime(hCopy.CreatedAt)
+							metaText := fmt.Sprintf("%dms", hCopy.ElapsedMS)
+							if rel != "" {
+								metaText = rel + " · " + metaText
+							}
+							ui.Text(metaText).FontSize(11).Muted()
+						})
 					})
 				}).Clicked()
 				if clicked {
